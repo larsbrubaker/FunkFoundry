@@ -1,29 +1,44 @@
-//! The interface: one widget that draws a fixed page scaled to the window ([`pen`]), with the
-//! unit on the left ([`panel`]) and the sound on the right ([`stage`]).
+//! The interface: one widget that draws a fixed page scaled to the window ([`pen`]). One page is
+//! for playing, with the unit on the left ([`panel`]) and the sound on the right ([`stage`]); the
+//! other for writing clips and songs ([`arrange`], [`edit`]). [`header`] is on both, and [`desk`]
+//! deals with files.
 //!
 //! It takes the hub's lock only to copy what it draws ([`View`]), since the MIDI thread waits on
 //! the same lock and a pad hit must not wait for a frame. It draws on while anything moves or
 //! sounds, and then stops until a message or the pointer wakes it.
 
+mod arrange;
+mod copy;
+mod desk;
+mod edit;
+mod header;
 mod motion;
 mod panel;
 mod pen;
+mod slide;
 mod stage;
 
 use crate::hub::{Hub, PadState, State};
 use crate::layout::{Control, Learn, TRANSPORT};
-use crate::synth::looper::Edit;
+use crate::library::Library;
+use crate::session::Session;
+use crate::song::{Clip, Project, CLIPS};
 use crate::synth::Feedback;
 use agg_gui::event::current_click_count;
 use agg_gui::{
-    App, Color, DrawCtx, Event, EventResult, Key, MouseButton, Point, Rect, Size, Visuals, Widget,
+    App, Color, DrawCtx, Event, EventResult, Key, Modifiers, MouseButton, Point, Rect, Size,
+    Visuals, Widget,
 };
+use copy::{remove_section, Copier, Focus};
+use desk::{Desk, Naming};
+use edit::Editor;
 use motion::Motion;
 use pen::{Area, Fit, Fonts, Pen};
+use slide::Slide;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Where the interface looks for the engine's news. The shell puts a new one here when it has to
 /// reopen the audio device, which starts a new engine.
@@ -35,6 +50,12 @@ const LOG_SHOWN: usize = 5;
 const FRESH: f32 = 1.4;
 /// The computer keys that stand in for pads 1 to 16, laid out as the pads are.
 const KEYS: &str = "zxcvasdfqwer1234";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Page {
+    Play,
+    Arrange,
+}
 
 /// Anything the pointer can act on.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -49,13 +70,37 @@ pub enum Target {
     Clear,
     Learn,
     Skip,
-}
-
-pub struct LoopNote {
-    pub beat: f32,
-    pub pad: usize,
-    pub velocity: u8,
-    layer: u32,
+    Page(Page),
+    SongName,
+    /// Opens and closes the list of songs.
+    Songs,
+    NewSong,
+    Demo,
+    OpenSong(usize),
+    Tape,
+    Export,
+    Clip(usize),
+    /// Whether PLAY plays the song.
+    SongMode(bool),
+    Swing,
+    Bars(usize),
+    CopyClip,
+    /// A row's name, 0 to 15.
+    Label(usize),
+    Grid,
+    Velocity,
+    AddSection,
+    AddAll,
+    Section(usize),
+    RemoveSection(usize),
+    /// Makes a section longer or shorter, by its clip's length.
+    Longer(usize, bool),
+    AutoLength,
+    /// Whether the pads start clips.
+    Launching,
+    Mute(usize, usize),
+    /// Takes the press so that nothing under it does.
+    Nothing,
 }
 
 /// One frame's copy of everything drawn.
@@ -67,8 +112,27 @@ pub struct View {
     unsure_faders: [bool; 6],
     unsure_knobs: [bool; 6],
     bank: usize,
-    kit: usize,
-    bpm: f32,
+    page: Page,
+    project: Project,
+    /// The clip shown, and the one that sounds.
+    clip: usize,
+    playing_clip: usize,
+    song_mode: bool,
+    auto_length: bool,
+    launching: bool,
+    /// Banks dropped out while launching.
+    mutes: [bool; 4],
+    song_playing: bool,
+    section: usize,
+    playing_section: usize,
+    playing_rounds: usize,
+    /// 1 when an empty song was just asked to play, falling to 0.
+    song_wanted: f32,
+    songs: Option<(Vec<String>, usize)>,
+    naming: Option<(Naming, String)>,
+    taping: bool,
+    exporting: bool,
+    unsaved: bool,
     quantize: bool,
     click: bool,
     device: Option<String>,
@@ -97,8 +161,26 @@ impl View {
             unsure_faders: state.faders_known.map(|k| !k && state.device.is_some()),
             unsure_knobs: state.knobs_known.map(|k| !k && state.device.is_some()),
             bank: state.bank,
-            kit: state.kit,
-            bpm: state.bpm,
+            page: Page::Play,
+            project: state.session.project.clone(),
+            clip: state.session.clip,
+            playing_clip: state.session.clip,
+            song_mode: state.session.song_mode,
+            auto_length: state.session.auto_length,
+            launching: state.launching,
+            mutes: state.mutes,
+            song_playing: false,
+            section: state.session.section,
+            playing_section: 0,
+            playing_rounds: 0,
+            song_wanted: state
+                .song_wanted
+                .map_or(0.0, |at| (1.0 - at.elapsed().as_secs_f32() / 4.0).max(0.0)),
+            songs: None,
+            naming: None,
+            taping: false,
+            exporting: false,
+            unsaved: state.session.unsaved(),
             quantize: state.quantize,
             click: state.click,
             device: state.device.clone(),
@@ -112,12 +194,16 @@ impl View {
                 .map(|(c, at)| (c, at.elapsed().as_secs_f32())),
             last_pad: None,
             playing: false,
-            recording: false,
+            recording: state.recording || state.performing(),
             beat: 0.0,
             peak: 0.0,
             voices: 0,
             time: 0.0,
         }
+    }
+
+    fn shown_clip(&self) -> &Clip {
+        &self.project.clips[self.clip]
     }
 
     /// 1 when `control` was just moved, falling to 0.
@@ -168,9 +254,13 @@ pub struct Studio {
     feedback: FeedbackSlot,
     fonts: Fonts,
     motion: Motion,
-    notes: Vec<LoopNote>,
+    page: Page,
+    editor: Editor,
+    desk: Desk,
     seen_hits: [u64; 64],
     last_pad: Option<usize>,
+    slide: Slide,
+    copier: Copier,
     hover: Option<Target>,
     drag: Option<Drag>,
     /// Pads held by computer keys, with the pad each struck: the bank may change meanwhile.
@@ -179,11 +269,12 @@ pub struct Studio {
     drawn: Instant,
 }
 
-/// Builds the interface over `hub`.
-pub fn build_app(hub: Hub, feedback: FeedbackSlot) -> App {
+/// Builds the interface over `hub`, with songs and recordings in `library`.
+pub fn build_app(hub: Hub, feedback: FeedbackSlot, library: Library) -> App {
     agg_gui::set_visuals(Visuals::dark());
     agg_gui::focus::request_focus(FOCUS);
     let now = Instant::now();
+    let desk = Desk::new(hub.clone(), library);
     App::new(Box::new(Studio {
         bounds: Rect::default(),
         children: Vec::new(),
@@ -191,9 +282,13 @@ pub fn build_app(hub: Hub, feedback: FeedbackSlot) -> App {
         feedback,
         fonts: Fonts::load(),
         motion: Motion::new(),
-        notes: Vec::new(),
+        page: Page::Play,
+        editor: Editor::default(),
+        desk,
         seen_hits: [0; 64],
         last_pad: None,
+        slide: Slide::default(),
+        copier: Copier::new(),
         hover: None,
         drag: None,
         keys: Vec::new(),
@@ -208,6 +303,16 @@ impl Studio {
     }
 
     fn target(&self, at: (f64, f64)) -> Option<Target> {
+        if let Some(target) = header::target(at, self.desk.songs.as_ref()) {
+            return Some(target);
+        }
+        if let Some(i) = (0..CLIPS).find(|i| header::clip(self.page, *i).contains(at)) {
+            return Some(Target::Clip(i));
+        }
+        if self.page == Page::Arrange {
+            let sections = self.hub.lock().session.project.song.len();
+            return arrange::target(at, sections);
+        }
         let bank = self.hub.lock().bank;
         let learning = self.hub.lock().learn.is_some();
         // With the unit connected its own knobs and faders decide; moving the picture of one
@@ -235,11 +340,55 @@ impl Studio {
             .or_else(|| one(stage::CLICK, Target::Click))
             .or_else(|| one(stage::UNDO, Target::Undo))
             .or_else(|| one(stage::CLEAR, Target::Clear))
+            .or_else(|| one(panel::LAUNCH, Target::Launching).filter(|_| !learning))
             .or_else(|| one(panel::LEARN, Target::Learn))
             .or_else(|| one(panel::SKIP, Target::Skip).filter(|_| learning))
     }
 
-    fn press(&mut self, target: Target, at: (f64, f64)) {
+    /// Presses that have to do with files, which take the hub's lock themselves.
+    fn press_desk(&mut self, target: Target) -> bool {
+        let desk = &mut self.desk;
+        let twice = current_click_count() == 2;
+        match target {
+            Target::Page(page) => self.page = page,
+            Target::SongName => desk.start_naming(Naming::Song),
+            Target::Clip(i) if twice => desk.start_naming(Naming::Clip(i)),
+            Target::Songs => desk.toggle_songs(),
+            Target::NewSong => desk.new_song(),
+            Target::Demo => {
+                desk.open_demo();
+                self.page = Page::Arrange;
+            }
+            Target::OpenSong(i) => {
+                let name = desk.songs.as_ref().and_then(|(names, _)| names.get(i));
+                if let Some(name) = name.cloned() {
+                    desk.open(&name);
+                }
+            }
+            Target::Tape => desk.toggle_tape(self.feedback.borrow_mut().as_mut()),
+            Target::Export => desk.export(),
+            Target::Nothing => {}
+            _ => return false,
+        }
+        true
+    }
+
+    fn press(&mut self, target: Target, at: (f64, f64), shift: bool) {
+        self.desk.finish_naming();
+        self.hub.lock().hint = None;
+        self.copier.focus = match target {
+            Target::Grid | Target::Velocity | Target::Label(_) => Focus::Notes,
+            Target::Clip(_) => Focus::Clip,
+            Target::AddSection
+            | Target::AddAll
+            | Target::Section(_)
+            | Target::Longer(..)
+            | Target::Mute(..) => Focus::Section,
+            _ => self.copier.focus,
+        };
+        if self.press_desk(target) {
+            return;
+        }
         let mut state = self.hub.lock();
         if let (Target::Control(control), Some(learn)) = (target, &mut state.learn) {
             learn.aim(control);
@@ -263,7 +412,8 @@ impl Studio {
             Target::Control(Control::Transport(i)) => state.transport(TRANSPORT[i]),
             Target::Bank(i) => state.bank = i,
             Target::Kit(i) => state.set_kit(i),
-            Target::Tempo => value = state.bpm,
+            Target::Tempo => value = state.session.project.bpm,
+            Target::Swing => value = state.session.project.swing,
             Target::Quantize => {
                 let on = !state.quantize;
                 state.set_quantize(on);
@@ -273,7 +423,81 @@ impl Studio {
                 state.set_click(on);
             }
             Target::Undo => state.transport(crate::midi::Transport::Rewind),
-            Target::Clear => state.clear_loop(),
+            Target::Clear => state.edit(Session::clear_clip),
+            Target::Clip(i) if state.launching => state.launch(i),
+            Target::Clip(i) => state.select_clip(i),
+            Target::SongMode(on) => state.set_song_mode(on),
+            Target::Bars(bars) => state.edit(|s| s.set_bars(bars)),
+            Target::CopyClip => {
+                if state.edit(Session::copy_clip) {
+                    let clip = state.session.clip;
+                    state.select_clip(clip);
+                } else {
+                    state.hint = Some("There is no empty clip to copy into".into());
+                }
+            }
+            Target::Label(i) => {
+                let pad = state.bank * 16 + i;
+                state.audition(pad, 100);
+            }
+            Target::Grid => self.editor.press_grid(&mut state, at, shift),
+            Target::Velocity => self.editor.press_velocity(&mut state, at),
+            Target::AddSection => {
+                let clip = state.session.clip;
+                if !state.edit(|s| s.add_section(clip)) {
+                    state.hint = Some("The song is full: make its sections longer instead".into());
+                }
+            }
+            Target::Section(i) => {
+                self.slide.follow(state.session.project.song.len());
+                self.slide.press(i, at);
+                state.session.section = i;
+                let clip = state.session.project.song[i].clip;
+                // Heard only once the song stops; until then it is just shown.
+                state.select_clip(clip);
+            }
+            Target::RemoveSection(i) => remove_section(&mut state, &mut self.slide, i),
+            Target::AddAll => state.edit(Session::add_all_clips),
+            Target::Longer(i, more) => state.edit(|s| {
+                let clip = s.project.song[i].clip;
+                let by = if shift { 1 } else { s.project.clips[clip].bars };
+                s.change_section(i, |section| {
+                    section.bars = if more {
+                        section.bars + by
+                    } else {
+                        section.bars.saturating_sub(by)
+                    };
+                });
+            }),
+            Target::AutoLength => {
+                state.session.auto_length = !state.session.auto_length;
+                if state.session.auto_length {
+                    state.hint = Some(
+                        "Record into an empty clip and press REC again where it should end".into(),
+                    );
+                }
+            }
+            Target::Launching => {
+                let on = !state.launching;
+                state.set_launching(on);
+                if on {
+                    state.hint =
+                        Some("Pads 1-8 start clips on the next bar, 9-12 drop banks out".into());
+                }
+            }
+            Target::Mute(i, bank) => {
+                state.edit(|s| s.change_section(i, |x| x.mutes[bank] = !x.mutes[bank]));
+            }
+            // Seen to by `press_desk`.
+            Target::Page(_)
+            | Target::SongName
+            | Target::Songs
+            | Target::NewSong
+            | Target::Demo
+            | Target::OpenSong(_)
+            | Target::Tape
+            | Target::Export
+            | Target::Nothing => {}
             Target::Learn => {
                 state.learn = if state.learn.is_some() {
                     None
@@ -291,40 +515,127 @@ impl Studio {
         });
     }
 
-    fn drag_to(&mut self, drag: Drag, y: f64) {
+    fn drag_to(&mut self, drag: Drag, at: (f64, f64)) {
+        let y = at.1;
         let up = (drag.from - y) as f32;
         let mut state = self.hub.lock();
         match drag.target {
             Target::Control(Control::Fader(i)) => state.set_fader(i, fader_value(y)),
             Target::Control(Control::Knob(i)) => state.set_knob(i, drag.value + up / 180.0),
             Target::Tempo => state.set_bpm((drag.value + up / 3.0).round()),
+            Target::Swing => state.set_swing((drag.value + up / 6.0).round()),
+            Target::Grid | Target::Velocity => self.editor.drag_to(&mut state, at),
+            Target::Section(_) => self.slide.drag(at),
             _ => {}
         }
     }
 
     fn let_go(&mut self) {
-        if let Some(Drag {
-            target: Target::Control(Control::Pad(i)),
-            ..
-        }) = self.drag.take()
-        {
-            self.hub.lock().release(i);
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        let mut state = self.hub.lock();
+        match drag.target {
+            Target::Control(Control::Pad(i)) => state.release(i),
+            Target::Label(i) => (0..4).for_each(|bank| state.silence(bank * 16 + i)),
+            Target::Grid | Target::Velocity => self.editor.let_go(&mut state),
+            Target::Section(_) => {
+                if let Some((from, to)) = self.slide.drop() {
+                    state.move_section(from, to);
+                }
+            }
+            _ => {}
         }
     }
 
-    fn key_down(&mut self, key: &Key) -> EventResult {
+    /// Keys while a name is being typed.
+    fn type_key(&mut self, key: &Key) {
+        match key {
+            Key::Enter => self.desk.finish_naming(),
+            Key::Escape => self.desk.naming = None,
+            Key::Backspace => {
+                if let Some((_, name)) = &mut self.desk.naming {
+                    name.pop();
+                }
+            }
+            Key::Char(c) => self.desk.type_name(c.encode_utf8(&mut [0; 4])),
+            _ => {}
+        }
+    }
+
+    /// Cmd or Ctrl with a letter.
+    fn shortcut(&mut self, key: &Key, shift: bool) -> EventResult {
+        let Key::Char(c) = key else {
+            return EventResult::Ignored;
+        };
+        // Some systems report Ctrl with a letter as a control character.
+        let c = match *c {
+            '\u{1}'..='\u{1a}' => (*c as u8 + b'a' - 1) as char,
+            c => c.to_ascii_lowercase(),
+        };
+        if self.desk.naming.is_some() {
+            return EventResult::Consumed;
+        }
+        let mut state = self.hub.lock();
+        // Halfway through a drag there is nothing settled to copy.
+        let free = self.drag.is_none();
+        match c {
+            'c' | 'x' if free => {
+                let (editor, slide) = (&mut self.editor, &mut self.slide);
+                self.copier.copy(&mut state, editor, slide, c == 'x');
+            }
+            'v' if free => {
+                let (editor, slide) = (&mut self.editor, &mut self.slide);
+                self.copier.paste(&mut state, editor, slide);
+            }
+            'z' if !free => {}
+            'z' if shift => state.redo(),
+            'z' => state.undo(),
+            's' => state.hint = Some("Songs save themselves as you work".into()),
+            'a' if self.page == Page::Arrange => {
+                self.editor.select_all(&state);
+                self.copier.focus = Focus::Notes;
+            }
+            'd' if self.page == Page::Arrange => self.editor.duplicate(&mut state),
+            _ => return EventResult::Ignored,
+        }
+        EventResult::Consumed
+    }
+
+    fn key_down(&mut self, key: &Key, modifiers: &Modifiers) -> EventResult {
+        if modifiers.meta || modifiers.ctrl {
+            return self.shortcut(key, modifiers.shift);
+        }
+        if self.desk.naming.is_some() {
+            self.type_key(key);
+            return EventResult::Consumed;
+        }
+        let writing = self.page == Page::Arrange;
         let mut state = self.hub.lock();
         match key {
+            Key::Tab => {
+                self.page = if writing { Page::Play } else { Page::Arrange };
+            }
             Key::Char(' ') => {
-                let playing = self
-                    .feedback
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|f| f.shared.playing.load(Relaxed));
+                let playing = state.playing();
                 state.transport(if playing { TRANSPORT[2] } else { TRANSPORT[3] });
             }
             Key::Enter => state.transport(TRANSPORT[4]),
+            Key::Backspace | Key::Delete if writing => {
+                if self.drag.is_some() {
+                } else if self.copier.focus == Focus::Section {
+                    let i = state.session.section;
+                    remove_section(&mut state, &mut self.slide, i);
+                } else {
+                    self.editor.remove(&mut state);
+                }
+            }
+            Key::ArrowLeft if writing => self.editor.nudge(&mut state, -1.0, 0.0),
+            Key::ArrowRight if writing => self.editor.nudge(&mut state, 1.0, 0.0),
+            Key::ArrowUp if writing => self.editor.nudge(&mut state, 0.0, 1.0),
+            Key::ArrowDown if writing => self.editor.nudge(&mut state, 0.0, -1.0),
             Key::Backspace => state.transport(TRANSPORT[0]),
+            Key::Escape if self.desk.songs.is_some() => self.desk.songs = None,
             Key::Escape if state.learn.is_some() => state.learn = None,
             Key::Char('b' | 'B') => state.bank = (state.bank + 1) % 4,
             Key::Char(c) => {
@@ -354,13 +665,44 @@ impl Studio {
         }
     }
 
+    fn draw_sparks(&self, pen: &mut Pen) {
+        for ripple in &self.motion.ripples {
+            let fade = (1.0 - ripple.age).powi(2) * ripple.force;
+            let grown = ripple
+                .from
+                .grow(ripple.age as f64 * (30.0 + 70.0 * ripple.force as f64));
+            let radius = 11.0 + ripple.age as f64 * 40.0;
+            pen.outline(
+                grown,
+                radius,
+                3.0,
+                panel::pad_color(ripple.pad).with_alpha(fade * 0.7),
+            );
+        }
+        for spark in &self.motion.sparks {
+            let color = panel::pad_color(spark.pad).lerp(Color::white(), 0.4);
+            pen.disc(spark.at, spark.size, color.with_alpha(spark.life.min(1.0)));
+        }
+    }
+
     /// Copies the state and moves everything on by the time since the last frame.
     fn update(&mut self) -> View {
         let now = Instant::now();
         // After a rest the first step is short, or a new ripple would be over before it is seen.
         let dt = (now - self.drawn).as_secs_f32().min(1.0 / 30.0);
         self.drawn = now;
-        let mut view = View::copy(&self.hub.lock());
+        self.desk.poll(self.feedback.borrow_mut().as_mut());
+        let mut view = {
+            let state = self.hub.lock();
+            self.editor.follow(&state);
+            self.slide.follow(state.session.project.song.len());
+            View::copy(&state)
+        };
+        view.page = self.page;
+        view.songs = self.desk.songs.clone();
+        view.naming = self.desk.naming.clone();
+        view.taping = self.desk.taping();
+        view.exporting = self.desk.exporting();
         view.time = (now - self.started).as_secs_f64();
 
         for pad in 0..64 {
@@ -374,33 +716,22 @@ impl Studio {
             while let Ok((pad, velocity)) = feedback.strikes.pop() {
                 self.motion.strike(pad as usize, velocity, view.bank);
             }
-            while let Ok(edit) = feedback.edits.pop() {
-                match edit {
-                    Edit::Add {
-                        beat,
-                        pad,
-                        velocity,
-                        layer,
-                    } => self.notes.push(LoopNote {
-                        beat,
-                        pad: pad as usize,
-                        velocity,
-                        layer,
-                    }),
-                    Edit::RemoveLayer(layer) => self.notes.retain(|n| n.layer != layer),
-                    Edit::Clear => self.notes.clear(),
-                }
-            }
             self.motion
                 .hear(std::iter::from_fn(|| feedback.scope.pop().ok()));
             view.playing = feedback.shared.playing.load(Relaxed);
-            view.recording = feedback.shared.recording.load(Relaxed);
+            view.song_playing = view.playing && feedback.shared.song_mode.load(Relaxed);
+            if view.playing {
+                view.playing_clip = feedback.shared.clip.load(Relaxed) as usize;
+                view.playing_section = feedback.shared.section.load(Relaxed) as usize;
+                view.playing_rounds = feedback.shared.rounds.load(Relaxed) as usize;
+            }
             view.voices = feedback.shared.voices.load(Relaxed);
-            view.beat = feedback.shared.beat();
+            view.beat = feedback.shared.beat() as f32;
             view.peak = feedback.shared.peak();
         }
         view.last_pad = self.last_pad;
         self.motion.advance(dt);
+        self.slide.advance(dt);
         view
     }
 }
@@ -444,31 +775,40 @@ impl Widget for Studio {
         ctx.fill();
 
         let mut pen = Pen::new(ctx, self.fonts.clone(), self.fit());
-        stage::draw(&mut pen, &view, &self.motion, &self.notes, self.hover);
-        panel::draw(&mut pen, &view, &self.motion, self.hover);
-        for ripple in &self.motion.ripples {
-            let fade = (1.0 - ripple.age).powi(2) * ripple.force;
-            let grown = ripple
-                .from
-                .grow(ripple.age as f64 * (30.0 + 70.0 * ripple.force as f64));
-            let radius = 11.0 + ripple.age as f64 * 40.0;
-            pen.outline(
-                grown,
-                radius,
-                3.0,
-                panel::pad_color(ripple.pad).with_alpha(fade * 0.7),
-            );
+        header::draw(&mut pen, &view, self.hover);
+        match self.page {
+            Page::Play => {
+                stage::draw(&mut pen, &view, &self.motion, self.hover);
+                panel::draw(&mut pen, &view, &self.motion, self.hover);
+                self.draw_sparks(&mut pen);
+            }
+            Page::Arrange => {
+                arrange::draw(
+                    &mut pen,
+                    &view,
+                    &self.motion,
+                    &self.editor,
+                    &self.slide,
+                    self.hover,
+                );
+            }
         }
-        for spark in &self.motion.sparks {
-            let color = panel::pad_color(spark.pad).lerp(Color::white(), 0.4);
-            pen.disc(spark.at, spark.size, color.with_alpha(spark.life.min(1.0)));
-        }
+        header::draw_songs(&mut pen, &view, self.hover);
         pen.finish();
 
         let settling = view.last_control.is_some_and(|(_, age)| age < FRESH);
         let sounding = view.playing || view.voices > 0 || view.peak > 0.002;
-        if sounding || settling || view.learn.is_some() || self.motion.moving() {
+        let sliding = self.page == Page::Arrange && self.slide.moving();
+        let busy = view.taping
+            || view.exporting
+            || view.naming.is_some()
+            || view.song_wanted > 0.0
+            || sliding;
+        if sounding || settling || busy || view.learn.is_some() || self.motion.moving() {
             agg_gui::animation::request_draw();
+        } else if view.unsaved {
+            // The shell saves once the song has rested, which takes a frame.
+            agg_gui::animation::request_draw_after(Duration::from_millis(700));
         }
     }
 
@@ -478,7 +818,7 @@ impl Widget for Studio {
             Event::MouseMove { pos } => {
                 let at = page(pos);
                 if let Some(drag) = self.drag {
-                    self.drag_to(drag, at.1);
+                    self.drag_to(drag, at);
                     return EventResult::Consumed;
                 }
                 let hover = self.target(at);
@@ -491,16 +831,44 @@ impl Widget for Studio {
             Event::MouseDown {
                 pos,
                 button: MouseButton::Left,
-                ..
+                modifiers,
             } => {
                 let at = page(pos);
                 match self.target(at) {
                     Some(target) => {
-                        self.press(target, at);
+                        self.press(target, at, modifiers.shift);
                         EventResult::Consumed
                     }
-                    None => EventResult::Ignored,
+                    None => {
+                        self.desk.finish_naming();
+                        EventResult::Consumed
+                    }
                 }
+            }
+            Event::MouseDown {
+                pos,
+                button: MouseButton::Right,
+                ..
+            } => {
+                let at = page(pos);
+                if self.target(at) == Some(Target::Grid) && !self.editor.dragging() {
+                    self.editor.remove_at(&mut self.hub.lock(), at);
+                }
+                EventResult::Consumed
+            }
+            Event::MouseWheel { delta_y, .. } => match &mut self.desk.songs {
+                Some((names, scroll)) => {
+                    let end = names.len().saturating_sub(header::LISTED);
+                    // At least a row, however finely a trackpad reports.
+                    let rows = delta_y.abs().ceil().copysign(*delta_y);
+                    *scroll = (*scroll as f64 - rows).clamp(0.0, end as f64) as usize;
+                    EventResult::Consumed
+                }
+                None => EventResult::Ignored,
+            },
+            Event::TextInput { text } if self.desk.naming.is_some() => {
+                self.desk.type_name(text);
+                EventResult::Consumed
             }
             Event::MouseUp {
                 button: MouseButton::Left,
@@ -509,9 +877,7 @@ impl Widget for Studio {
                 self.let_go();
                 EventResult::Consumed
             }
-            Event::KeyDown { key, modifiers } if !modifiers.meta && !modifiers.ctrl => {
-                self.key_down(key)
-            }
+            Event::KeyDown { key, modifiers } => self.key_down(key, modifiers),
             Event::KeyUp { key, .. } => {
                 self.key_up(key);
                 EventResult::Consumed

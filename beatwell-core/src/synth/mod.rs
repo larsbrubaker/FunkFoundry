@@ -7,17 +7,17 @@
 //! - [`kit`]: the sound of every pad.
 //! - [`voice`]: one sounding note, a drum or a tone.
 //! - [`effects`]: the filter, drive, delay and reverb the knobs control.
-//! - [`looper`]: the recorded loop.
+//! - [`player`]: which notes are due, from a clip or the song.
 
 pub mod effects;
 pub mod kit;
-pub mod looper;
+pub mod player;
 pub mod voice;
 
 use effects::Effects;
-use looper::{Edit, Looper};
+use player::{Player, Score};
 use rtrb::{Consumer, Producer, RingBuffer};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
 use voice::Voice;
 
@@ -25,7 +25,6 @@ use voice::Voice;
 const CHUNK: usize = 16;
 const VOICES: usize = 40;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     Strike {
         pad: u8,
@@ -42,43 +41,88 @@ pub enum Command {
     Fader(u8, f32),
     /// Filter, resonance, drive, delay, reverb, tune.
     Knob(u8, f32),
-    Kit(u8),
     Bpm(f32),
-    Quantize(bool),
     Click(bool),
-    Play,
+    /// The music to play from now on.
+    Score(Box<Score>),
+    Select(u8),
+    /// Where the section that is playing went in the next score.
+    Section(usize),
+    /// Goes to a clip when the bar ends.
+    Launch(u8),
+    Mutes([bool; 4]),
+    Play {
+        song: bool,
+        section: usize,
+        /// Below 0 to count in.
+        beat: f64,
+    },
     Stop,
-    Record,
-    Undo,
-    Clear,
+    Recording(bool),
 }
 
-/// Values the interface polls.
+/// Values the other threads poll.
 #[derive(Default)]
 pub struct Shared {
-    beat: AtomicU32,
+    beat: AtomicU64,
+    clock: AtomicU64,
     peak: AtomicU32,
     pub playing: AtomicBool,
-    pub recording: AtomicBool,
+    pub song_mode: AtomicBool,
+    pub clip: AtomicU32,
+    pub section: AtomicU32,
+    /// Times round the clip since the section began.
+    pub rounds: AtomicU32,
+    /// Counts the times a clip began.
+    pub pass: AtomicU32,
     pub voices: AtomicU32,
+    /// Set to have the output copied to [`Feedback::tape`].
+    pub taping: AtomicBool,
+    /// Frames the tape missed because its writer fell behind.
+    pub tape_lost: AtomicU32,
 }
 
 impl Shared {
-    pub fn beat(&self) -> f32 {
-        f32::from_bits(self.beat.load(Relaxed))
+    /// Beats into the clip, below 0 while counting in: where a pad hit now is heard.
+    pub fn beat(&self) -> f64 {
+        f64::from_bits(self.beat.load(Relaxed))
+    }
+    /// Beats played so far, which never goes back.
+    pub fn clock(&self) -> f64 {
+        f64::from_bits(self.clock.load(Relaxed))
     }
     pub fn peak(&self) -> f32 {
         f32::from_bits(self.peak.load(Relaxed))
     }
 }
 
+/// The way to command an [`Engine`] from another thread.
+pub struct Remote {
+    queue: Producer<Command>,
+    /// Scores the engine is done with, freed here because freeing may take a while.
+    retired: Consumer<Box<Score>>,
+    pub shared: Arc<Shared>,
+}
+
+impl Remote {
+    /// Fails only when the engine has stopped reading.
+    pub fn push(&mut self, command: Command) -> Result<(), &'static str> {
+        while self.retired.pop().is_ok() {}
+        self.queue
+            .push(command)
+            .map_err(|_| "the audio has stalled")
+    }
+}
+
 /// What the audio thread tells the interface.
 pub struct Feedback {
-    /// Pads the loop struck, with their velocity.
+    /// Pads the music struck, with their velocity.
     pub strikes: Consumer<(u8, u8)>,
-    pub edits: Consumer<Edit>,
     /// The output, mixed to mono, for the scope. Dropped when nobody reads it.
     pub scope: Consumer<f32>,
+    /// The output without the click, while [`Shared::taping`]. Taken by whoever records it.
+    pub tape: Option<Consumer<[f32; 2]>>,
+    pub rate: u32,
     pub shared: Arc<Shared>,
 }
 
@@ -86,13 +130,13 @@ pub struct Engine {
     rate: f32,
     commands: Consumer<Command>,
     strikes: Producer<(u8, u8)>,
-    edits: Producer<Edit>,
+    retired: Producer<Box<Score>>,
     scope: Producer<f32>,
+    tape: Producer<[f32; 2]>,
     shared: Arc<Shared>,
     voices: Vec<Voice>,
     effects: Effects,
-    looper: Looper,
-    kit: usize,
+    player: Player,
     faders: [f32; 6],
     levels: [f32; 6],
     tune: f32,
@@ -104,23 +148,25 @@ pub struct Engine {
     seed: u32,
 }
 
-pub fn channel(sample_rate: f32) -> (Producer<Command>, Engine, Feedback) {
-    let (command_tx, commands) = RingBuffer::new(1024);
+pub fn channel(sample_rate: f32) -> (Remote, Engine, Feedback) {
+    let (queue, commands) = RingBuffer::new(1024);
     let (strikes, strikes_rx) = RingBuffer::new(1024);
-    let (edits, edits_rx) = RingBuffer::new(looper::CAPACITY * 2);
+    let (retired, retired_rx) = RingBuffer::new(1024);
+    // Five seconds, for a disk that is busy.
+    let (tape, tape_rx) = RingBuffer::new(sample_rate as usize * 5);
     let (scope, scope_rx) = RingBuffer::new(8192);
     let shared = Arc::new(Shared::default());
     let engine = Engine {
         rate: sample_rate,
         commands,
         strikes,
-        edits,
+        retired,
         scope,
+        tape,
         shared: Arc::clone(&shared),
         voices: vec![Voice::silent(); VOICES],
         effects: Effects::new(sample_rate),
-        looper: Looper::new(),
-        kit: 0,
+        player: Player::new(),
         faders: [0.8; 6],
         levels: [0.0; 6],
         tune: 0.0,
@@ -133,11 +179,17 @@ pub fn channel(sample_rate: f32) -> (Producer<Command>, Engine, Feedback) {
     };
     let feedback = Feedback {
         strikes: strikes_rx,
-        edits: edits_rx,
         scope: scope_rx,
+        tape: Some(tape_rx),
+        rate: sample_rate as u32,
+        shared: Arc::clone(&shared),
+    };
+    let remote = Remote {
+        queue,
+        retired: retired_rx,
         shared,
     };
-    (command_tx, engine, feedback)
+    (remote, engine, feedback)
 }
 
 impl Engine {
@@ -149,12 +201,16 @@ impl Engine {
         for block in out.chunks_mut(CHUNK * channels.max(1)) {
             self.chunk(block, channels.max(1));
         }
-        self.shared
-            .beat
-            .store((self.looper.beat() as f32).to_bits(), Relaxed);
-        self.shared.peak.store(self.peak.to_bits(), Relaxed);
-        self.shared.playing.store(self.looper.playing, Relaxed);
-        self.shared.recording.store(self.looper.recording, Relaxed);
+        let (shared, player) = (&self.shared, &self.player);
+        shared.beat.store(player.at.to_bits(), Relaxed);
+        shared.clock.store(player.clock.to_bits(), Relaxed);
+        shared.peak.store(self.peak.to_bits(), Relaxed);
+        shared.playing.store(player.playing, Relaxed);
+        shared.song_mode.store(player.song_mode, Relaxed);
+        shared.clip.store(player.clip as u32, Relaxed);
+        shared.section.store(player.section as u32, Relaxed);
+        shared.rounds.store(player.rounds as u32, Relaxed);
+        shared.pass.store(player.pass, Relaxed);
         let live = self.voices.iter().filter(|v| v.active()).count();
         self.shared.voices.store(live as u32, Relaxed);
     }
@@ -162,15 +218,10 @@ impl Engine {
     fn obey(&mut self, command: Command) {
         match command {
             Command::Strike { pad, velocity } => {
-                self.strike(pad, velocity, None);
-                if let Some(edit) = self.looper.record(pad, velocity) {
-                    let _ = self.edits.push(edit);
-                }
+                self.strike(pad, velocity, self.player.kit(), None);
+                self.player.hit_by_hand(pad);
             }
-            Command::Release { pad } => {
-                self.release(pad);
-                self.looper.released(pad);
-            }
+            Command::Release { pad } => self.release(pad),
             Command::Pressure { pad, value } => {
                 let held = self.voices.iter_mut().filter(|v| v.pad == pad);
                 held.for_each(|v| v.pressure = value);
@@ -178,41 +229,42 @@ impl Engine {
             Command::Fader(i, value) => self.faders[i as usize % 6] = value,
             Command::Knob(5, value) => self.tune = ((value - 0.5) * 24.0).round(),
             Command::Knob(i, value) => self.effects.set(i as usize, value),
-            Command::Kit(kit) => self.kit = kit as usize % kit::KITS.len(),
             Command::Bpm(bpm) => {
-                self.looper.bpm = bpm;
+                self.player.bpm = bpm;
                 self.effects.set_delay_seconds(60.0 / bpm * 0.75);
             }
-            Command::Quantize(on) => self.looper.quantize = on,
-            Command::Click(on) => {
-                self.click = on;
-                self.looper.wait_for_first_hit = !on;
-            }
-            Command::Play => self.looper.play(),
-            Command::Record => self.looper.toggle_record(),
-            Command::Stop => {
-                self.looper.stop();
-                self.voices.iter_mut().for_each(Voice::release);
-            }
-            Command::Undo => {
-                if let Some(edit) = self.looper.undo() {
-                    let _ = self.edits.push(edit);
+            Command::Click(on) => self.click = on,
+            Command::Score(score) => {
+                if let Err(rtrb::PushError::Full(old)) = self.retired.push(self.player.load(score))
+                {
+                    // Losing a little memory is better than freeing it here.
+                    std::mem::forget(old);
                 }
             }
-            Command::Clear => {
-                self.looper.clear();
-                let _ = self.edits.push(Edit::Clear);
+            Command::Section(section) => self.player.section = section,
+            Command::Select(clip) => self.player.select(clip as usize),
+            Command::Launch(clip) => self.player.launch(clip as usize),
+            Command::Mutes(mutes) => self.player.mute(mutes),
+            Command::Play {
+                song,
+                section,
+                beat,
+            } => self.player.play(song, section, beat),
+            Command::Recording(on) => self.player.recording = on,
+            Command::Stop => {
+                self.player.stop();
+                self.voices.iter_mut().for_each(Voice::release);
             }
         }
     }
 
     /// `hold` is how long a loop note lasts, in seconds; a played one lasts until its release.
-    fn strike(&mut self, pad: u8, velocity: u8, hold: Option<f32>) {
+    fn strike(&mut self, pad: u8, velocity: u8, kit: usize, hold: Option<f32>) {
         self.seed = self
             .seed
             .wrapping_mul(1_664_525)
             .wrapping_add(1_013_904_223);
-        let sound = kit::sound(self.kit, pad as usize);
+        let sound = kit::sound(kit, pad as usize);
         let length = 2f32.powf((self.faders[4] - 0.5) * 3.0);
         let new = Voice::start(
             pad,
@@ -251,15 +303,18 @@ impl Engine {
 
     fn chunk(&mut self, out: &mut [f32], channels: usize) {
         let frames = out.len() / channels;
-        let beats = frames as f64 / self.rate as f64 * self.looper.bpm as f64 / 60.0;
-        let step = self.looper.advance(beats);
-        for i in 0..step.events {
-            let Some(event) = self.looper.due(i, &step) else {
-                continue;
-            };
-            let hold = event.length as f32 * 60.0 / self.looper.bpm;
-            self.strike(event.pad, event.velocity, Some(hold));
-            let _ = self.strikes.push((event.pad, event.velocity));
+        let beats = frames as f64 / self.rate as f64 * self.player.bpm as f64 / 60.0;
+        let step = self.player.advance(beats);
+        for span in step.spans.iter().flatten() {
+            let part = &self.player.score.parts[span.part];
+            let (kit, notes) = (part.kit, part.notes.len());
+            for i in 0..notes {
+                if let Some(note) = self.player.due(i, span) {
+                    let hold = note.length as f32 * 60.0 / self.player.bpm;
+                    self.strike(note.pad, note.velocity, kit, Some(hold));
+                    let _ = self.strikes.push((note.pad, note.velocity));
+                }
+            }
         }
         if let (true, Some(beat)) = (self.click, step.beat_crossed) {
             self.click_env = 1.0;
@@ -279,8 +334,15 @@ impl Engine {
             voice.render(&mut mix[..frames], level);
         }
         let master = self.levels[5];
+        let taping = self.shared.taping.load(Relaxed);
         for (frame, dry) in out.chunks_mut(channels).zip(mix) {
             let mut wet = self.effects.process(dry);
+            if taping {
+                let clean = wet.map(|s| effects::soft_clip(s * master));
+                if self.tape.push(clean).is_err() {
+                    self.shared.tape_lost.fetch_add(1, Relaxed);
+                }
+            }
             if self.click_env > 0.001 {
                 self.click_phase += self.click_freq / self.rate;
                 self.click_env *= 1.0 - 90.0 / self.rate;

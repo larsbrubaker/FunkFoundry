@@ -8,13 +8,27 @@
 //!   control they belong to ([`layout`]) and sends a command to the audio thread;
 //! - the audio thread runs [`synth::Engine`], which never locks or allocates;
 //! - the UI thread draws [`ui`] from the hub's state and the engine's [`synth::Feedback`].
+//!
+//! The music is a [`song`], edited in a [`session`] with undo and kept on disk by the [`library`].
+//! It leaves as audio through [`tape`] (what is being played) or [`mixdown`] (the song, faster than
+//! real time), and [`listen`] measures it.
 
+pub mod demo;
+mod fft;
 pub mod hub;
 pub mod layout;
+pub mod library;
+pub mod listen;
 pub mod midi;
+pub mod mixdown;
+pub mod session;
+pub mod song;
 pub mod synth;
+pub mod tape;
 pub mod ui;
+pub mod wav;
 
 pub use hub::{Hub, Positions};
 pub use layout::{Control, Layout};
+pub use library::Library;
 pub use ui::build_app;

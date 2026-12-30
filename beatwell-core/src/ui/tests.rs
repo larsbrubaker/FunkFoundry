@@ -1,9 +1,12 @@
 //! Drives the interface as the shell does, on the software renderer.
 
 use super::*;
+use crate::library::TestFolder;
+use crate::song::{Note, STEP};
 use crate::synth::{channel, Engine};
 use crate::Layout;
 use agg_gui::{Framebuffer, GfxCtx, Modifiers};
+use std::sync::atomic::AtomicU32;
 
 const SIZE: (u32, u32) = (1440, 900);
 
@@ -13,21 +16,28 @@ struct Rig {
     app: App,
     engine: Engine,
     frame: Framebuffer,
+    library: Library,
+    _folder: TestFolder,
 }
 
 impl Rig {
     fn new() -> Self {
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let folder = TestFolder::new(&format!("ui-{}", COUNT.fetch_add(1, Relaxed)));
+        let library = Library::new(&folder.0);
         let hub = Hub::new(Layout::default());
         let (commands, engine, feedback) = channel(48_000.0);
         hub.lock().attach(commands, "test".into());
         let feedback = Rc::new(RefCell::new(Some(feedback)));
-        let app = build_app(hub.clone(), Rc::clone(&feedback));
+        let app = build_app(hub.clone(), Rc::clone(&feedback), library.clone());
         let mut rig = Self {
             hub,
             feedback,
             app,
             engine,
             frame: Framebuffer::new(SIZE.0, SIZE.1),
+            library,
+            _folder: folder,
         };
         rig.draw();
         rig
@@ -45,12 +55,82 @@ impl Rig {
     }
 
     fn click(&mut self, area: Area) {
-        let (x, y) = area.center();
-        self.app.on_mouse_move(x, y);
+        self.drag(area.center(), area.center(), Modifiers::default());
+    }
+
+    fn drag(&mut self, from: (f64, f64), to: (f64, f64), modifiers: Modifiers) {
+        self.app.on_mouse_move(from.0, from.1);
         self.app
-            .on_mouse_down(x, y, MouseButton::Left, Modifiers::default());
+            .on_mouse_down(from.0, from.1, MouseButton::Left, modifiers);
+        if to != from {
+            self.app.on_mouse_move(to.0, to.1);
+        }
         self.app
-            .on_mouse_up(x, y, MouseButton::Left, Modifiers::default());
+            .on_mouse_up(to.0, to.1, MouseButton::Left, modifiers);
+    }
+
+    fn key(&mut self, key: Key) {
+        self.app.on_key_down(key, Modifiers::default());
+    }
+
+    fn control(&mut self, c: char) {
+        let ctrl = Modifiers {
+            ctrl: true,
+            ..Modifiers::default()
+        };
+        self.app.on_key_down(Key::Char(c), ctrl);
+    }
+
+    fn hint(&self) -> String {
+        self.hub.lock().hint.clone().unwrap_or_default()
+    }
+
+    fn command(&mut self, c: char) {
+        let meta = Modifiers {
+            meta: true,
+            ..Modifiers::default()
+        };
+        self.app.on_key_down(Key::Char(c), meta);
+    }
+
+    /// The shown clip's notes by time and pad.
+    fn notes(&self) -> Vec<Note> {
+        let mut notes = self.hub.lock().session.current().notes.clone();
+        notes.sort_by(|a, b| a.beat.total_cmp(&b.beat).then(a.pad.cmp(&b.pad)));
+        notes
+    }
+
+    fn places(&self) -> Vec<(f64, u8)> {
+        self.notes().iter().map(|n| (n.beat, n.pad)).collect()
+    }
+}
+
+/// The middle of a grid cell of a two-bar clip.
+fn cell(step: usize, row: usize) -> (f64, f64) {
+    let width = edit::GRID.w / 32.0;
+    let up = (15 - row) as f64 + 0.5;
+    (
+        edit::GRID.x + (step as f64 + 0.3) * width,
+        edit::GRID.y + up * edit::ROW,
+    )
+}
+
+const SHIFT: Modifiers = Modifiers {
+    shift: true,
+    ctrl: false,
+    alt: false,
+    meta: false,
+};
+
+impl Rig {
+    fn arranging() -> Self {
+        let mut rig = Self::new();
+        rig.click(header::page(1));
+        rig
+    }
+
+    fn click_at(&mut self, at: (f64, f64)) {
+        self.drag(at, at, Modifiers::default());
     }
 }
 
@@ -85,8 +165,8 @@ fn recording_from_the_screen_fills_the_loop() {
     rig.click(panel::pad(0));
     rig.draw();
     let slot = rig.feedback.borrow();
-    let shared = &slot.as_ref().unwrap().shared;
-    assert!(shared.recording.load(Relaxed) && shared.playing.load(Relaxed));
+    assert!(slot.as_ref().unwrap().shared.playing.load(Relaxed));
+    assert_eq!(rig.notes().len(), 1);
 }
 
 #[test]
@@ -122,4 +202,325 @@ fn the_pointer_moves_a_fader_only_without_the_unit() {
     rig.hub.lock().device = None;
     rig.click(panel::fader(0));
     assert_ne!(rig.hub.lock().faders[0], before);
+}
+
+#[test]
+fn notes_are_drawn_moved_and_removed() {
+    let mut rig = Rig::arranging();
+    rig.click_at(cell(4, 1));
+    rig.click_at(cell(8, 0));
+    assert_eq!(rig.places(), [(1.0, 1), (2.0, 0)]);
+    rig.drag(cell(8, 0), cell(10, 3), Modifiers::default());
+    assert_eq!(rig.places(), [(1.0, 1), (2.5, 3)]);
+    rig.draw();
+    let at = cell(4, 1);
+    rig.app
+        .on_mouse_down(at.0, at.1, MouseButton::Right, Modifiers::default());
+    assert_eq!(rig.places(), [(2.5, 3)]);
+    rig.click_at(cell(10, 3));
+    rig.key(Key::Delete);
+    assert!(rig.places().is_empty());
+    // Each was one step.
+    (0..2).for_each(|_| rig.command('z'));
+    assert_eq!(rig.places(), [(1.0, 1), (2.5, 3)]);
+    rig.command('z');
+    assert_eq!(rig.places(), [(1.0, 1), (2.0, 0)]);
+}
+
+#[test]
+fn a_tone_is_stretched_by_its_end() {
+    let mut rig = Rig::arranging();
+    rig.hub.lock().bank = 2;
+    rig.draw();
+    rig.drag(cell(0, 5), cell(3, 5), Modifiers::default());
+    assert_eq!(rig.notes()[0].length, 4.0 * STEP);
+    let end = edit::note_area(&rig.notes()[0], rig.hub.lock().session.current());
+    let end = (end.x + end.w - 2.0, end.center().1);
+    rig.drag(
+        end,
+        (end.0 - edit::GRID.w / 16.0, end.1),
+        Modifiers::default(),
+    );
+    assert_eq!(rig.notes()[0].length, 2.0 * STEP);
+}
+
+#[test]
+fn a_frame_selects_and_the_selection_moves_together() {
+    let mut rig = Rig::arranging();
+    for (step, row) in [(0, 0), (2, 4), (20, 8)] {
+        rig.click_at(cell(step, row));
+    }
+    let (left, bottom) = cell(0, 0);
+    let (right, top) = cell(5, 6);
+    rig.click(header::clip(Page::Arrange, 0));
+    rig.drag((right, top), (left, bottom), SHIFT);
+    rig.key(Key::ArrowRight);
+    rig.key(Key::ArrowUp);
+    assert_eq!(rig.places(), [(0.25, 1), (0.75, 5), (5.0, 8)]);
+    // Against the edge they stop together.
+    (0..5).for_each(|_| rig.key(Key::ArrowLeft));
+    assert_eq!(rig.places(), [(0.0, 1), (0.5, 5), (5.0, 8)]);
+    rig.command('d');
+    assert_eq!(rig.places().len(), 5);
+    assert!(rig.places().contains(&(1.5, 5)));
+}
+
+#[test]
+fn a_moved_note_replaces_the_one_it_lands_on() {
+    let mut rig = Rig::arranging();
+    rig.click_at(cell(0, 0));
+    rig.click_at(cell(4, 0));
+    rig.drag(cell(0, 0), cell(4, 0), Modifiers::default());
+    assert_eq!(rig.places(), [(1.0, 0)]);
+}
+
+#[test]
+fn the_lane_under_the_grid_sets_how_hard() {
+    let mut rig = Rig::arranging();
+    rig.click_at(cell(4, 1));
+    let lane = edit::VELOCITY;
+    let x = edit::GRID.x + edit::GRID.w / 8.0 + 3.0;
+    rig.drag(
+        (x, lane.y + 40.0),
+        (x, lane.y + lane.h * 0.25),
+        Modifiers::default(),
+    );
+    assert!(
+        rig.notes()[0].velocity.abs_diff(95) <= 1,
+        "{:?}",
+        rig.notes()
+    );
+}
+
+#[test]
+fn a_song_is_built_and_played_from_the_screen() {
+    let mut rig = Rig::arranging();
+    rig.click_at(cell(0, 0));
+    rig.click(arrange::ADD);
+    rig.click(header::clip(Page::Arrange, 1));
+    rig.click(arrange::ADD);
+    rig.click(arrange::longer(arrange::section(1), true));
+    rig.click(arrange::mute(arrange::section(0), 2));
+    rig.drag(
+        (arrange::section(0).x + 40.0, arrange::section(0).y + 10.0),
+        arrange::section(1).center(),
+        Modifiers::default(),
+    );
+    let song = rig.hub.lock().session.project.song.clone();
+    assert_eq!(song.iter().map(|s| s.clip).collect::<Vec<_>>(), [1, 0]);
+    assert_eq!((song[0].bars, song[1].bars), (4, 2));
+    assert!(song[1].mutes[2]);
+    rig.hub.lock().session.section = 0;
+    rig.hub.lock().set_song_mode(true);
+    rig.key(Key::Char(' '));
+    rig.draw();
+    assert!(rig.hub.lock().playing());
+}
+
+#[test]
+fn a_song_is_named_saved_and_opened_again() {
+    let mut rig = Rig::arranging();
+    rig.click_at(cell(0, 0));
+    rig.click(header::SONG_NAME);
+    (0..20).for_each(|_| rig.key(Key::Backspace));
+    // Letters that would otherwise play pads.
+    "Zed 1".chars().for_each(|c| rig.key(Key::Char(c)));
+    rig.key(Key::Enter);
+    assert_eq!(rig.notes().len(), 1);
+    rig.hub.save(&rig.library, true);
+    assert_eq!(rig.library.songs(), ["Zed 1"]);
+    rig.click(header::SONGS);
+    rig.click(header::NEW_SONG);
+    assert!(rig.notes().is_empty());
+    rig.click(header::SONGS);
+    rig.draw();
+    rig.click(header::listed(0));
+    assert_eq!(rig.hub.lock().session.project.name, "Zed 1");
+    assert_eq!(rig.notes().len(), 1);
+}
+
+#[test]
+fn an_exported_clip_is_a_file_that_can_be_heard() {
+    let mut rig = Rig::arranging();
+    rig.click(header::EXPORT);
+    assert!(rig.hub.lock().hint.is_some(), "nothing to export");
+    rig.click_at(cell(0, 0));
+    rig.click(header::EXPORT);
+    let path = rig.library.recording("Untitled", "Clip 1").unwrap();
+    for _ in 0..200 {
+        std::thread::sleep(Duration::from_millis(20));
+        rig.draw();
+        let hint = rig.hub.lock().hint.clone();
+        if hint.is_some_and(|h| h.starts_with("Saved")) {
+            break;
+        }
+    }
+    let first = path.with_file_name("Untitled Clip 1 1.wav");
+    let (_, sound) = crate::wav::read(&std::fs::read(first).unwrap()).unwrap();
+    assert!(sound.iter().any(|f| f[0].abs() > 0.1));
+}
+
+#[test]
+fn the_demo_is_drawn() {
+    let mut rig = Rig::new();
+    rig.click(header::SONGS);
+    rig.draw();
+    rig.click(header::DEMO);
+    rig.draw();
+    assert_eq!(rig.hub.lock().session.project.name, "Demo");
+}
+
+#[test]
+fn pads_launch_clips_when_asked() {
+    let mut rig = Rig::new();
+    rig.click(panel::LAUNCH);
+    rig.hub.midi(&[0x90, 36 + 2, 100]);
+    rig.draw();
+    let state = rig.hub.lock();
+    assert!(state.playing() && state.session.clip == 2);
+    assert!(state.session.project.is_empty());
+}
+
+#[test]
+fn tab_turns_the_page() {
+    let mut rig = Rig::new();
+    let cell = edit::GRID.center();
+    rig.key(Key::Tab);
+    rig.click_at(cell);
+    assert_eq!(rig.notes().len(), 1);
+    rig.key(Key::Tab);
+    rig.click_at(header::clip(Page::Play, 1).center());
+    assert_eq!(rig.hub.lock().session.clip, 1);
+}
+
+#[test]
+fn notes_are_copied_after_themselves_and_into_another_clip() {
+    let mut rig = Rig::arranging();
+    rig.click_at(cell(0, 0));
+    rig.click_at(cell(2, 3));
+    rig.command('v');
+    assert!(rig.hint().starts_with("Nothing is copied"));
+    rig.command('a');
+    rig.control('c');
+    assert!(rig.hint().starts_with("Copied 2 notes"));
+    rig.control('v');
+    // As some systems report Ctrl+V.
+    rig.control('\u{16}');
+    let expected = [(0.0, 0), (0.5, 3), (1.0, 0), (1.5, 3), (2.0, 0), (2.5, 3)];
+    assert_eq!(rig.places(), expected);
+    rig.click(header::clip(Page::Arrange, 4));
+    rig.command('v');
+    assert_eq!(rig.places(), expected[..2]);
+    rig.command('z');
+    assert!(rig.places().is_empty());
+}
+
+#[test]
+fn cut_notes_come_back_where_they_were() {
+    let mut rig = Rig::arranging();
+    rig.click_at(cell(4, 2));
+    rig.command('x');
+    assert!(rig.places().is_empty());
+    rig.command('v');
+    assert_eq!(rig.places(), [(1.0, 2)]);
+}
+
+#[test]
+fn clips_and_sections_are_copied_too() {
+    let mut rig = Rig::arranging();
+    rig.click_at(cell(0, 0));
+    rig.click(header::clip(Page::Arrange, 0));
+    rig.command('c');
+    rig.click(header::clip(Page::Arrange, 2));
+    rig.command('v');
+    assert_eq!(rig.hub.lock().session.clip, 2);
+    assert_eq!(rig.places(), [(0.0, 0)]);
+    rig.click(arrange::ADD);
+    rig.click(header::clip(Page::Arrange, 0));
+    rig.click(arrange::ADD);
+    rig.click_at((arrange::section(0).x + 40.0, arrange::section(0).y + 8.0));
+    rig.command('c');
+    rig.command('v');
+    let order = |rig: &Rig| -> Vec<usize> {
+        let state = rig.hub.lock();
+        state.session.project.song.iter().map(|s| s.clip).collect()
+    };
+    assert_eq!(order(&rig), [2, 2, 0]);
+    rig.key(Key::Delete);
+    assert_eq!(order(&rig), [2, 0]);
+    assert_eq!(rig.places(), [(0.0, 0)], "the notes are left alone");
+}
+
+#[test]
+fn an_empty_song_explains_itself_and_can_be_filled_at_once() {
+    let mut rig = Rig::arranging();
+    let song = arrange::mode(1);
+    rig.click(song);
+    assert!(rig.hint().contains("record a clip"));
+    rig.click_at(cell(0, 0));
+    rig.click(song);
+    assert!(rig.hint().contains("ADD THIS CLIP"));
+    rig.key(Key::Char(' '));
+    assert!(!rig.hub.lock().playing() && rig.hint().contains("ADD THIS CLIP"));
+    rig.click(arrange::ADD_ALL);
+    assert_eq!(rig.hub.lock().session.project.song.len(), 1);
+    rig.key(Key::Char(' '));
+    rig.draw();
+    assert!(rig.hub.lock().playing());
+}
+
+/// Set BEATWELL_TEST_PICTURES to a folder to look at what this draws.
+#[test]
+fn a_dragged_section_leaves_room_where_it_will_land() {
+    let mut rig = Rig::arranging();
+    rig.picture("empty");
+    rig.click_at(cell(0, 0));
+    rig.click(arrange::mode(1));
+    rig.picture("asked");
+    for i in 0..5 {
+        rig.click(header::clip(Page::Arrange, i));
+        rig.click(arrange::ADD);
+    }
+    let settle = |rig: &mut Rig| {
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(16));
+            rig.draw();
+        }
+    };
+    settle(&mut rig);
+    let spot = |i: usize| {
+        let a = arrange::section(i);
+        (a.x + 95.0, a.y + 50.0)
+    };
+    let gap = |rig: &Rig, i: usize| rig.pixel(spot(i));
+    let filled = gap(&rig, 3);
+    let from = (arrange::section(0).x + 40.0, arrange::section(0).y + 10.0);
+    let to = (arrange::section(3).x + 40.0, arrange::section(3).y - 40.0);
+    rig.app.on_mouse_move(from.0, from.1);
+    rig.app
+        .on_mouse_down(from.0, from.1, MouseButton::Left, Modifiers::default());
+    rig.app.on_mouse_move(to.0, to.1);
+    settle(&mut rig);
+    rig.picture("dragged");
+    assert_eq!(gap(&rig, 0), filled, "another has moved up");
+    rig.app
+        .on_mouse_up(to.0, to.1, MouseButton::Left, Modifiers::default());
+    let song = rig.hub.lock().session.project.song.clone();
+    assert_eq!(
+        song.iter().map(|s| s.clip).collect::<Vec<_>>(),
+        [1, 2, 3, 0, 4]
+    );
+}
+
+impl Rig {
+    fn picture(&mut self, name: &str) {
+        self.draw();
+        if let Some(folder) = std::env::var_os("BEATWELL_TEST_PICTURES") {
+            let rows = self.frame.pixels().chunks(SIZE.0 as usize * 4).rev();
+            let top_down: Vec<u8> = rows.flatten().copied().collect();
+            let png = agg_gui::screenshot::encode_png_rgba(&top_down, SIZE.0, SIZE.1).unwrap();
+            let path = std::path::Path::new(&folder).join(format!("{name}.png"));
+            std::fs::write(path, png).unwrap();
+        }
+    }
 }

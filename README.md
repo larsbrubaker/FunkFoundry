@@ -27,6 +27,34 @@ marks each "move me" until the unit reports it.
 
 The knobs must send control changes, not increments (NRPN), which is one of their edit modes.
 
+## Making a tune
+
+![A clip's notes and the song's sections](readme_arrange.png)
+
+1. **Record clips.** Pick one of the eight slots, press REC and play. The loop starts at your first
+   hit, or after a counted bar with the click on, and every time round adds a layer. With AUTO on,
+   the first take also sets the length: press REC again where the clip should end.
+2. **Edit them** on the ARRANGE page (Tab turns the page). Click the grid to add a note, drag it to
+   move it, drag the end of a bass or keys note to stretch it, right-click to remove it. Drag in the
+   lane below to change how hard notes are hit. Shift-drag selects; then Delete, the arrows, or
+   Cmd+D, which repeats the selection after itself. Cmd+Z undoes everything, recording included.
+   Cmd or Ctrl with C, X and V copies whatever you clicked last: notes, a clip or a section.
+3. **String them together.** ADD THIS CLIP puts the clip at the end of the song. Drag sections to
+   reorder them, set how many bars each lasts, and drop drums, percussion, bass or keys out of any.
+   Or **perform the song**: with PADS LAUNCH on, pads 1 to 8 start clips on the next bar and pads 9
+   to 12 drop banks out and in. Press REC first and the time you leave each clip playing becomes the
+   length of its section.
+4. **Take it with you.** EXPORT writes the song as a WAV file. REC AUDIO records what you hear while
+   you play, knob moves included, without the click.
+
+Songs save themselves in `Music/Beatwell/Songs`, audio goes to `Music/Beatwell/Recordings`, and
+neither ever replaces another file. Double-click a clip, or click the song's name, to rename it.
+SONGS also has a demo tune to take apart.
+
+`beatwell listen "My song" picture.png` measures a song (loudness, balance, each bank and section)
+and writes out its notes, so an assistant that cannot hear can still give feedback. It takes WAV files
+too.
+
 ## Controls
 
 | On the MPD26 | Does |
@@ -35,9 +63,9 @@ The knobs must send control changes, not increments (NRPN), which is one of thei
 | Pressure on a held bass or keys pad | Opens the sound and adds vibrato |
 | K1 to K6 | Filter (low-pass left, high-pass right), resonance, drive, delay, reverb, tune |
 | F1 to F6 | Drums, percussion, bass, keys, note length, master |
-| REC | Records a two-bar loop, starting at your first hit; every pass adds a layer |
-| PLAY / STOP | Plays / stops the loop |
-| << / >> | Undoes the last layer / switches the click |
+| REC | Records into the clip, or your launches into the song |
+| PLAY / STOP | Plays / stops the clip or the song; STOP again goes back to the first section |
+| << / >> | Undoes the last pass or edit / switches the click |
 
 Without the unit: click the pads, or use `Z X C V`, `A S D F`, `Q W E R`, `1 2 3 4`. Space plays and
 stops, Enter records, Backspace undoes, B changes bank.

@@ -2,7 +2,8 @@
 
 use super::panel;
 use super::pen::Area;
-use std::f32::consts::{PI, TAU};
+use crate::fft::fft;
+use std::f32::consts::TAU;
 
 pub const BANDS: usize = 64;
 const WINDOW: usize = 2048;
@@ -153,32 +154,6 @@ fn spectrum(wave: &[f32]) -> [f32; BANDS] {
         // Highs carry less energy; the tilt lets them reach as far as the lows.
         ((db + 62.0 + 14.0 * i as f32 / BANDS as f32) / 58.0).clamp(0.0, 1.0)
     })
-}
-
-/// In-place radix-2 transform; the length must be a power of two.
-fn fft(re: &mut [f32], im: &mut [f32]) {
-    let n = re.len();
-    let bits = n.trailing_zeros();
-    for i in 0..n {
-        let j = i.reverse_bits() >> (usize::BITS - bits);
-        if j > i {
-            re.swap(i, j);
-            im.swap(i, j);
-        }
-    }
-    let mut half = 1;
-    while half < n {
-        for k in 0..half {
-            let (sin, cos) = (-PI * k as f32 / half as f32).sin_cos();
-            for a in (k..n).step_by(half * 2) {
-                let b = a + half;
-                let (r, i) = (re[b] * cos - im[b] * sin, re[b] * sin + im[b] * cos);
-                (re[b], im[b]) = (re[a] - r, im[a] - i);
-                (re[a], im[a]) = (re[a] + r, im[a] + i);
-            }
-        }
-        half *= 2;
-    }
 }
 
 #[cfg(test)]

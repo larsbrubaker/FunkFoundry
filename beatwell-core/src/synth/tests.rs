@@ -1,6 +1,7 @@
 //! Plays the engine without a sound card and measures what comes out.
 
 use super::*;
+use crate::song::{Note, Project, Section};
 
 const RATE: f32 = 48_000.0;
 
@@ -25,7 +26,10 @@ fn every_pad_of_every_kit_is_heard_and_ends() {
     for kit in 0..kit::KITS.len() {
         for pad in 0..64u8 {
             let (mut tx, mut engine, feedback) = channel(RATE);
-            tx.push(Command::Kit(kit as u8)).unwrap();
+            let mut project = Project::new("");
+            project.clips[0].kit = kit;
+            tx.push(Command::Score(Box::new(Score::new(&project))))
+                .unwrap();
             // Dry, so the end of the note is the end of the sound.
             tx.push(Command::Knob(3, 0.0)).unwrap();
             tx.push(Command::Knob(4, 0.0)).unwrap();
@@ -130,23 +134,59 @@ fn everything_at_once_stays_in_range() {
 }
 
 #[test]
-fn a_recorded_hit_comes_back_every_two_bars() {
+fn a_song_is_played_in_time_and_ends() {
     let (mut tx, mut engine, mut feedback) = channel(RATE);
+    let mut project = Project::new("");
+    for (clip, pad) in [(0, 5), (1, 6)] {
+        project.clips[clip].bars = 1;
+        project.clips[clip].put(Note {
+            beat: 0.0,
+            length: 0.25,
+            pad,
+            velocity: 99,
+        });
+    }
+    project.song = vec![Section::new(0, 1), Section::new(1, 1)];
     tx.push(Command::Bpm(120.0)).unwrap();
-    tx.push(Command::Record).unwrap();
-    tx.push(Command::Strike {
-        pad: 5,
-        velocity: 99,
+    tx.push(Command::Score(Box::new(Score::new(&project))))
+        .unwrap();
+    tx.push(Command::Play {
+        song: true,
+        section: 0,
+        beat: 0.0,
     })
     .unwrap();
-    seconds(&mut engine, 0.01);
-    assert!(feedback.shared.playing.load(Relaxed));
-    assert!(matches!(feedback.edits.pop(), Ok(Edit::Add { pad: 5, .. })));
-    // Eight beats at 120 are four seconds.
-    seconds(&mut engine, 3.9);
+    // Four beats at 120 are two seconds.
+    seconds(&mut engine, 1.9);
+    assert_eq!(feedback.strikes.pop(), Ok((5, 99)));
     assert!(feedback.strikes.pop().is_err());
     seconds(&mut engine, 0.2);
-    assert_eq!(feedback.strikes.pop(), Ok((5, 99)));
+    assert_eq!(feedback.strikes.pop(), Ok((6, 99)));
+    seconds(&mut engine, 2.0);
+    assert!(!feedback.shared.playing.load(Relaxed));
+}
+
+#[test]
+fn the_tape_gets_the_sound_without_the_click() {
+    let (mut tx, mut engine, mut feedback) = channel(RATE);
+    let mut tape = feedback.tape.take().unwrap();
+    seconds(&mut engine, 0.1);
+    assert!(tape.pop().is_err(), "nothing until asked");
+    feedback.shared.taping.store(true, Relaxed);
+    tx.push(Command::Click(true)).unwrap();
+    tx.push(Command::Play {
+        song: false,
+        section: 0,
+        beat: 0.0,
+    })
+    .unwrap();
+    assert!(
+        peak(&seconds(&mut engine, 0.5)) > 0.05,
+        "the click is heard"
+    );
+    let taped: Vec<f32> = std::iter::from_fn(|| tape.pop().ok()).flatten().collect();
+    assert_eq!(taped.len(), RATE as usize);
+    assert!(peak(&taped) < 0.001);
 }
 
 #[test]

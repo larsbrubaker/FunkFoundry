@@ -2,10 +2,12 @@
 //! display, bank buttons, knobs and transport down the right. Pad 1 is at the bottom left, and the
 //! knobs count up from the bottom.
 
+use super::header::labelled;
 use super::motion::Motion;
 use super::pen::{Align, Area, Pen, ACCENT, DIM, FAINT, GREEN, INK, RED};
 use super::{Target, View};
 use crate::layout::Control;
+use crate::song::CLIPS;
 use crate::synth::kit::{self, Family};
 use agg_gui::Color;
 
@@ -45,6 +47,9 @@ pub fn transport(i: usize) -> Area {
 
 pub const LEARN: Area = Area::new(588.0, 728.0, 212.0, 40.0);
 pub const SKIP: Area = Area::new(588.0, 776.0, 212.0, 32.0);
+
+/// Where SKIP is while learning.
+pub const LAUNCH: Area = SKIP;
 
 pub fn color(family: Family, pad: usize) -> Color {
     match family {
@@ -171,6 +176,17 @@ pub fn draw(pen: &mut Pen, view: &View, motion: &Motion, hover: Option<Target>) 
             Align::Center,
         );
     }
+    if !learning {
+        let hover = hover == Some(Target::Launching);
+        labelled(
+            pen,
+            LAUNCH,
+            "PADS LAUNCH CLIPS",
+            view.launching,
+            hover,
+            GREEN,
+        );
+    }
     pen.text("MPD26", 800.0, 852.0, 22.0, FAINT, Align::Right);
     pen.text(
         "Z X C V  A S D F  Q W E R  1 2 3 4  also play the pads",
@@ -202,9 +218,27 @@ fn target_mark(pen: &mut Pen, view: &View, control: Control, area: Area) {
 fn draw_pad(pen: &mut Pen, view: &View, motion: &Motion, i: usize, hover: Option<Target>) {
     let index = view.bank * 16 + i;
     let state = view.pads[index];
-    let (name, family) = kit::label(index);
-    let color = color(family, index);
-    let glow = motion.glow[index].max(if state.down { 0.25 } else { 0.0 });
+    let (mut name, family) = kit::label(index);
+    let mut color = color(family, index);
+    let mut glow = motion.glow[index].max(if state.down { 0.25 } else { 0.0 });
+    if view.launching {
+        (name, color) = match i {
+            0..CLIPS => (view.project.clips[i].name.clone(), ACCENT),
+            8..12 => (
+                ["DRUMS", "PERC", "BASS", "KEYS"][i - 8].into(),
+                pad_color((i - 8) * 16 + 5),
+            ),
+            _ => (String::new(), FAINT),
+        };
+        let blink = 0.3 + 0.3 * (view.time * 8.0).sin() as f32;
+        glow = glow.max(match i {
+            0..CLIPS if view.playing && view.playing_clip == i => 0.6,
+            // Waiting for the bar to end.
+            0..CLIPS if view.playing && view.clip == i => blink,
+            8..12 if !view.mutes[i - 8] => 0.4,
+            _ => 0.0,
+        });
+    }
     let pressure = state.pressure as f32 / 127.0;
     // A held pad sinks into its bed.
     let mut area = pad(i).grow(if state.down { -2.0 } else { 0.0 });
@@ -255,7 +289,14 @@ fn draw_pad(pen: &mut Pen, view: &View, motion: &Motion, i: usize, hover: Option
         Align::Left,
     );
     let middle = area.center().0;
-    let size = if index >= 32 { 19.0 } else { 14.0 };
+    let size = if view.launching {
+        // Clip names may be long.
+        (150.0 / name.chars().count().max(1) as f64).clamp(9.5, 14.0)
+    } else if index >= 32 {
+        19.0
+    } else {
+        14.0
+    };
     pen.text(
         &name,
         middle,
