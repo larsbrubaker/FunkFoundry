@@ -1,0 +1,16 @@
+# beatwell-core: no window, MIDI port or audio device code, so all of it runs in tests.
+[package]
+name = "beatwell-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pad map, sound engine and interface of Beatwell."
+
+[dependencies]
+agg-gui = { workspace = true }
+# Wait-free single-producer single-consumer queues to and from the audio thread.
+rtrb = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

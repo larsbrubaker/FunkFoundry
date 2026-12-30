@@ -1,0 +1,163 @@
+//! Plays the engine without a sound card and measures what comes out.
+
+use super::*;
+
+const RATE: f32 = 48_000.0;
+
+fn seconds(engine: &mut Engine, time: f32) -> Vec<f32> {
+    let mut out = vec![0.0; (time * RATE) as usize * 2];
+    // The block size of a small audio buffer.
+    out.chunks_mut(256)
+        .for_each(|block| engine.render(block, 2));
+    out
+}
+
+fn peak(samples: &[f32]) -> f32 {
+    samples.iter().fold(0.0, |m, s| m.max(s.abs()))
+}
+
+fn rms(samples: &[f32]) -> f32 {
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+}
+
+#[test]
+fn every_pad_of_every_kit_is_heard_and_ends() {
+    for kit in 0..kit::KITS.len() {
+        for pad in 0..64u8 {
+            let (mut tx, mut engine, feedback) = channel(RATE);
+            tx.push(Command::Kit(kit as u8)).unwrap();
+            // Dry, so the end of the note is the end of the sound.
+            tx.push(Command::Knob(3, 0.0)).unwrap();
+            tx.push(Command::Knob(4, 0.0)).unwrap();
+            seconds(&mut engine, 0.3);
+            tx.push(Command::Strike { pad, velocity: 110 }).unwrap();
+            let hit = seconds(&mut engine, 0.3);
+            tx.push(Command::Release { pad }).unwrap();
+            let loud = peak(&hit);
+            let name = kit::label(pad as usize).0;
+            println!(
+                "kit {kit} pad {pad:>2} {name:<10} peak {loud:.2} rms {:.3}",
+                rms(&hit)
+            );
+            assert!(hit.iter().all(|s| s.is_finite()), "kit {kit} pad {pad}");
+            assert!(
+                (0.08..=1.0).contains(&loud),
+                "kit {kit} pad {pad} {name}: peak {loud}"
+            );
+            seconds(&mut engine, 6.0);
+            assert_eq!(
+                feedback.shared.voices.load(Relaxed),
+                0,
+                "kit {kit} pad {pad} rings on"
+            );
+        }
+    }
+}
+
+#[test]
+fn harder_hits_are_louder() {
+    let play = |velocity| {
+        let (mut tx, mut engine, _feedback) = channel(RATE);
+        seconds(&mut engine, 0.3);
+        tx.push(Command::Strike { pad: 0, velocity }).unwrap();
+        peak(&seconds(&mut engine, 0.3))
+    };
+    assert!(play(120) > play(60) * 1.8);
+}
+
+#[test]
+fn a_closed_hat_cuts_an_open_one() {
+    let ring = |choke: bool| {
+        let (mut tx, mut engine, _feedback) = channel(RATE);
+        tx.push(Command::Knob(3, 0.0)).unwrap();
+        tx.push(Command::Knob(4, 0.0)).unwrap();
+        seconds(&mut engine, 0.3);
+        tx.push(Command::Strike {
+            pad: 3,
+            velocity: 120,
+        })
+        .unwrap();
+        seconds(&mut engine, 0.05);
+        if choke {
+            tx.push(Command::Strike {
+                pad: 2,
+                velocity: 1,
+            })
+            .unwrap();
+        }
+        seconds(&mut engine, 0.08);
+        rms(&seconds(&mut engine, 0.05))
+    };
+    assert!(ring(true) < ring(false) * 0.1);
+}
+
+#[test]
+fn the_filter_knob_darkens_and_thins() {
+    let hats = |knob| {
+        let (mut tx, mut engine, _feedback) = channel(RATE);
+        tx.push(Command::Knob(0, knob)).unwrap();
+        seconds(&mut engine, 0.3);
+        tx.push(Command::Strike {
+            pad: 2,
+            velocity: 120,
+        })
+        .unwrap();
+        let hat = rms(&seconds(&mut engine, 0.1));
+        tx.push(Command::Strike {
+            pad: 0,
+            velocity: 120,
+        })
+        .unwrap();
+        (hat, rms(&seconds(&mut engine, 0.4)))
+    };
+    let (dark, flat, thin) = (hats(0.1), hats(0.5), hats(0.9));
+    assert!(dark.0 < flat.0 * 0.1, "low-pass removes the hat");
+    assert!(thin.1 < flat.1 * 0.2, "high-pass removes the kick");
+}
+
+#[test]
+fn everything_at_once_stays_in_range() {
+    let (mut tx, mut engine, _feedback) = channel(RATE);
+    for i in 0..6 {
+        tx.push(Command::Fader(i, 1.0)).unwrap();
+        tx.push(Command::Knob(i, 1.0)).unwrap();
+    }
+    for pad in 0..64 {
+        tx.push(Command::Strike { pad, velocity: 127 }).unwrap();
+    }
+    let loud = seconds(&mut engine, 2.0);
+    assert!(loud.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
+}
+
+#[test]
+fn a_recorded_hit_comes_back_every_two_bars() {
+    let (mut tx, mut engine, mut feedback) = channel(RATE);
+    tx.push(Command::Bpm(120.0)).unwrap();
+    tx.push(Command::Record).unwrap();
+    tx.push(Command::Strike {
+        pad: 5,
+        velocity: 99,
+    })
+    .unwrap();
+    seconds(&mut engine, 0.01);
+    assert!(feedback.shared.playing.load(Relaxed));
+    assert!(matches!(feedback.edits.pop(), Ok(Edit::Add { pad: 5, .. })));
+    // Eight beats at 120 are four seconds.
+    seconds(&mut engine, 3.9);
+    assert!(feedback.strikes.pop().is_err());
+    seconds(&mut engine, 0.2);
+    assert_eq!(feedback.strikes.pop(), Ok((5, 99)));
+}
+
+#[test]
+fn a_full_load_leaves_most_of_the_time_free() {
+    let (mut tx, mut engine, _feedback) = channel(RATE);
+    for pad in 24..64 {
+        tx.push(Command::Strike { pad, velocity: 127 }).unwrap();
+    }
+    let start = std::time::Instant::now();
+    seconds(&mut engine, 1.0);
+    let load = start.elapsed().as_secs_f32();
+    println!("40 voices use {:.1}% of the audio thread", load * 100.0);
+    assert!(load < 0.5);
+}

@@ -1,0 +1,4 @@
+# Matches agg-gui's pin, so both repos lint and format with the same tools.
+[toolchain]
+channel = "1.99.0"
+components = ["clippy", "rustfmt"]

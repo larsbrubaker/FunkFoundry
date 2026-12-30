@@ -1,0 +1,21 @@
+# beatwell-native: the desktop window, the MIDI ports and the audio output.
+[package]
+name = "beatwell-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Desktop shell for Beatwell."
+
+[[bin]]
+name = "beatwell"
+path = "src/main.rs"
+
+[dependencies]
+beatwell-core = { path = "../beatwell-core" }
+agg-gui = { workspace = true }
+agg-gui-shell = { workspace = true }
+cpal = "0.17"
+dirs = "6"
+midir = "0.10"
