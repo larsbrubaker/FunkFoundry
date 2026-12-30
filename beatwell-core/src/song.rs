@@ -26,12 +26,32 @@ pub struct Note {
     pub velocity: u8,
 }
 
+impl Note {
+    /// Equal but for rounding.
+    fn same(&self, other: &Note) -> bool {
+        (self.beat - other.beat).abs() < 1e-6
+            && (self.length - other.length).abs() < 1e-6
+            && (self.pad, self.velocity) == (other.pad, other.velocity)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub name: String,
     pub kit: usize,
     pub bars: usize,
     pub notes: Vec<Note>,
+    /// Notes past the end, from when the clip was longer. They are neither heard nor shown, and
+    /// come back when it is made longer again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spare: Vec<Note>,
+    /// How long the clip was with the spare notes; 0 without any.
+    #[serde(default, skip_serializing_if = "none")]
+    pub spare_bars: usize,
+}
+
+fn none(bars: &usize) -> bool {
+    *bars == 0
 }
 
 impl Clip {
@@ -41,6 +61,58 @@ impl Clip {
             kit: 0,
             bars: 2,
             notes: Vec::new(),
+            spare: Vec::new(),
+            spare_bars: 0,
+        }
+    }
+
+    /// Whether nothing would be lost by using it for something else.
+    pub fn vacant(&self) -> bool {
+        self.notes.is_empty() && self.spare.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.notes.clear();
+        self.spare.clear();
+        self.spare_bars = 0;
+    }
+
+    /// Makes the clip longer or shorter. What no longer fits is kept aside, and growing brings it
+    /// back. Past the longest the clip has been, it repeats, so a two-bar beat stays a beat.
+    pub fn set_bars(&mut self, bars: usize) {
+        let whole = self.bars.max(self.spare_bars);
+        let all: Vec<Note> = self.notes.drain(..).chain(self.spare.drain(..)).collect();
+        self.bars = bars.clamp(1, MAX_BARS);
+        self.spare_bars = 0;
+        let end = self.length();
+        let (kept, spare) = all.iter().partition(|n| n.beat < end);
+        (self.notes, self.spare) = (kept, spare);
+        if self.bars >= whole {
+            self.repeat(whole, self.bars);
+            return;
+        }
+        // Mere repeats need no keeping, and would bring an old beat back after a change to it.
+        let mut again = self.clone();
+        again.repeat(self.bars, whole);
+        let repeats = again.notes.len() == all.len()
+            && all.iter().all(|n| again.notes.iter().any(|m| m.same(n)));
+        if repeats {
+            self.spare.clear();
+        } else if !self.spare.is_empty() {
+            self.spare_bars = whole;
+        }
+    }
+
+    /// Fills the bars up to `to` with the first `from` bars, over and over.
+    fn repeat(&mut self, from: usize, to: usize) {
+        let original = self.notes.clone();
+        for start in (from..to).step_by(from) {
+            for note in &original {
+                let beat = note.beat + start as f64 * BAR;
+                if beat < to as f64 * BAR {
+                    self.put(Note { beat, ..*note });
+                }
+            }
         }
     }
 
@@ -124,9 +196,16 @@ impl Project {
         for clip in &mut project.clips {
             clip.kit = clip.kit.min(KITS.len() - 1);
             clip.bars = clip.bars.clamp(1, MAX_BARS);
-            clip.notes.retain(|n| n.pad < 64 && n.beat >= 0.0);
-            clip.notes.truncate(MAX_NOTES);
-            for note in &mut clip.notes {
+            clip.spare_bars = clip.spare_bars.min(MAX_BARS);
+            if clip.spare_bars <= clip.bars {
+                clip.spare.clear();
+                clip.spare_bars = 0;
+            }
+            for notes in [&mut clip.notes, &mut clip.spare] {
+                notes.retain(|n| n.pad < 64 && n.beat >= 0.0);
+                notes.truncate(MAX_NOTES);
+            }
+            for note in clip.notes.iter_mut().chain(&mut clip.spare) {
                 note.velocity = note.velocity.clamp(1, 127);
                 note.length = note.length.clamp(SHORTEST, MAX_BARS as f64 * BAR);
             }
@@ -144,7 +223,7 @@ impl Project {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.song.is_empty() && self.clips.iter().all(|c| c.notes.is_empty())
+        self.song.is_empty() && self.clips.iter().all(Clip::vacant)
     }
 
     pub fn song_beats(&self) -> f64 {

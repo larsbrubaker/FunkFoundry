@@ -9,6 +9,8 @@ const METAL: [f32; 6] = [205.3, 304.4, 369.6, 522.7, 540.0, 800.0];
 /// Quieter than this a voice is over.
 const FLOOR: f32 = 0.0003;
 const CLAP_GAP: f32 = 0.011;
+/// Seconds for a sounding note to go most of the way to a new tuning.
+const GLIDE: f32 = 0.03;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Voice {
@@ -21,7 +23,11 @@ pub struct Voice {
     /// Frames until a loop note lets go by itself.
     hold: Option<u32>,
     gain: [f32; 2],
+    /// In Hz, as tuned now and with the TUNE knob in the middle.
     pitch: f32,
+    untuned: f32,
+    /// Semitones, on its way to where the knob is.
+    tune: f32,
     phases: [f32; 6],
     /// Falling levels. Drum: body, noise, metal, pitch drop. Tone: loudness, brightness.
     envelopes: [f32; 4],
@@ -89,7 +95,6 @@ impl Voice {
         seed: u32,
     ) -> Self {
         let v = velocity as f32 / 127.0;
-        let bend = 2f32.powf(tune / 12.0);
         let mut voice = Self {
             pad,
             choke: 0,
@@ -100,6 +105,8 @@ impl Voice {
             hold: None,
             gain: [0.0; 2],
             pitch: 0.0,
+            untuned: 0.0,
+            tune,
             phases: [0.0; 6],
             envelopes: [0.0; 4],
             falls: [1.0; 4],
@@ -114,7 +121,7 @@ impl Voice {
         let (loudness, pan) = match sound {
             Sound::Drum(d) => {
                 voice.choke = d.choke;
-                voice.pitch = d.freq * bend;
+                voice.untuned = d.freq;
                 voice.envelopes = [d.body, d.noise, d.metal, 1.0];
                 voice.falls = [
                     fall(d.body_time * length, rate),
@@ -130,7 +137,7 @@ impl Voice {
                 (0.9 * v.powf(1.5), d.pan)
             }
             Sound::Tone(t) => {
-                voice.pitch = 440.0 * 2f32.powf((t.note as f32 - 69.0) / 12.0) * bend;
+                voice.untuned = 440.0 * 2f32.powf((t.note as f32 - 69.0) / 12.0);
                 voice.envelopes = [1.0, 0.35 + 0.65 * v, 0.0, 0.0];
                 voice.falls = [
                     fall(t.decay * length, rate),
@@ -149,6 +156,7 @@ impl Voice {
                 )
             }
         };
+        voice.pitch = voice.untuned * 2f32.powf(tune / 12.0);
         voice.gain = [
             loudness * (1.0 - pan).min(1.0),
             loudness * (1.0 + pan).min(1.0),
@@ -183,8 +191,18 @@ impl Voice {
         self.fade_by = fall(0.03, self.rate);
     }
 
-    /// Adds the voice to `out`.
-    pub fn render(&mut self, out: &mut [[f32; 2]], level: f32) {
+    /// Adds the voice to `out`, sliding to `tune` semitones if the knob was turned.
+    pub fn render(&mut self, out: &mut [[f32; 2]], level: f32, tune: f32) {
+        if self.tune != tune {
+            let left = tune - self.tune;
+            let share = (out.len() as f32 / (GLIDE * self.rate)).min(1.0);
+            self.tune = if left.abs() < 0.001 {
+                tune
+            } else {
+                self.tune + left * share
+            };
+            self.pitch = self.untuned * 2f32.powf(self.tune / 12.0);
+        }
         self.smooth_pressure += (self.pressure - self.smooth_pressure) * 0.08;
         match self.sound {
             Sound::Drum(d) => self.drum(d, out, level),

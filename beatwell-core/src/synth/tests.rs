@@ -201,3 +201,51 @@ fn a_full_load_leaves_most_of_the_time_free() {
     println!("40 voices use {:.1}% of the audio thread", load * 100.0);
     assert!(load < 0.5);
 }
+
+/// How strongly `hz` sounds in the left channel.
+fn strength(samples: &[f32], hz: f32) -> f32 {
+    let (mut re, mut im) = (0.0, 0.0);
+    for (i, frame) in samples.chunks(2).enumerate() {
+        let turn = i as f32 * hz / RATE * std::f32::consts::TAU;
+        re += frame[0] * turn.cos();
+        im += frame[0] * turn.sin();
+    }
+    re.hypot(im) / samples.len() as f32
+}
+
+#[test]
+fn the_tune_knob_slides_held_notes_to_the_pitch_of_new_ones() {
+    for pad in [32, 48] {
+        for kit in 0..kit::KITS.len() {
+            let (mut tx, mut engine, _feedback) = channel(RATE);
+            let mut project = Project::new("");
+            project.clips[0].kit = kit;
+            tx.push(Command::Score(Box::new(Score::new(&project))))
+                .unwrap();
+            tx.push(Command::Knob(3, 0.0)).unwrap();
+            tx.push(Command::Knob(4, 0.0)).unwrap();
+            seconds(&mut engine, 0.3);
+            let kit::Sound::Tone(tone) = kit::sound(kit, pad as usize) else {
+                panic!("pad {pad} is a drum");
+            };
+            let low = 440.0 * 2f32.powf((tone.note as f32 - 69.0) / 12.0);
+            let new = low * 2f32.powf(7.0 / 12.0);
+            tx.push(Command::Strike { pad, velocity: 110 }).unwrap();
+            let before = seconds(&mut engine, 0.2);
+            // Up a fifth, while the pad is held.
+            tx.push(Command::Knob(5, 0.5 + 7.0 / 24.0)).unwrap();
+            let turning = seconds(&mut engine, 0.3);
+            let after = seconds(&mut engine, 0.2);
+            assert!(strength(&before, low) > strength(&before, new) * 4.0);
+            assert!(
+                strength(&after, new) > strength(&after, low) * 4.0,
+                "kit {kit} pad {pad}"
+            );
+            let jump = |s: &[f32]| {
+                let pairs = s.iter().zip(&s[2..]);
+                pairs.fold(0.0f32, |most, (a, b)| most.max((a - b).abs()))
+            };
+            assert!(jump(&turning) < jump(&before) * 1.6 + 0.01, "a click");
+        }
+    }
+}

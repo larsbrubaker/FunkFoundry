@@ -1,8 +1,6 @@
 //! The song being worked on, what is selected in it, and the way back from every change.
 
-use crate::song::{
-    Clip, Note, Project, Section, BAR, CLIPS, MAX_BARS, MAX_SECTIONS, MAX_SECTION_BARS,
-};
+use crate::song::{Clip, Project, Section, CLIPS, MAX_SECTIONS, MAX_SECTION_BARS};
 use std::time::{Duration, Instant};
 
 const UNDO_STEPS: usize = 200;
@@ -114,30 +112,15 @@ impl Session {
         &mut self.project.clips[self.clip]
     }
 
-    /// Makes the clip longer or shorter. Growing repeats what is there, so a two-bar beat stays a
-    /// beat; notes past a shorter end are cut off.
+    /// Makes the clip longer or shorter without losing notes: see [`Clip::set_bars`].
     pub fn set_bars(&mut self, bars: usize) {
         self.checkpoint();
         let clip = self.clip_mut();
-        let (old, bars) = (clip.length(), bars.clamp(1, MAX_BARS));
-        clip.bars = bars;
-        let new = clip.length();
-        clip.notes.retain(|n| n.beat < new);
-        let original = clip.notes.clone();
-        let mut from = old;
-        while from < new {
-            for note in &original {
-                if note.beat + from < new {
-                    clip.put(Note {
-                        beat: note.beat + from,
-                        ..*note
-                    });
-                }
-            }
-            from += old;
-        }
+        let was = clip.bars;
+        clip.set_bars(bars);
+        let bars = clip.bars;
         // Sections that played it whole still do.
-        let (index, was) = (self.clip, (old / BAR) as usize);
+        let index = self.clip;
         for section in &mut self.project.song {
             if section.clip == index && section.bars % was == 0 {
                 section.bars = (section.bars / was * bars).min(MAX_SECTION_BARS);
@@ -154,7 +137,7 @@ impl Session {
     /// Puts a copy of `clip` into the shown slot, or if that is in use the first empty one, and
     /// shows it.
     pub fn paste_clip(&mut self, mut clip: Clip) -> Option<usize> {
-        let empty = |i: &usize| self.project.clips[*i].notes.is_empty();
+        let empty = |i: &usize| self.project.clips[*i].vacant();
         let to = std::iter::once(self.clip).chain(0..CLIPS).find(empty)?;
         self.checkpoint();
         clip.name = format!("{} copy", clip.name).chars().take(16).collect();
@@ -189,7 +172,7 @@ impl Session {
 
     pub fn clear_clip(&mut self) {
         self.checkpoint();
-        self.clip_mut().notes.clear();
+        self.clip_mut().clear();
         self.drop_idle_checkpoint();
     }
 
@@ -242,6 +225,7 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::song::Note;
 
     fn session(beats: &[f64]) -> Session {
         let mut session = Session::new(Project::new("Test"));
@@ -263,14 +247,52 @@ mod tests {
     }
 
     #[test]
-    fn a_longer_clip_repeats_and_a_shorter_one_is_cut() {
+    fn a_longer_clip_repeats_and_a_shorter_one_keeps_the_rest() {
         let mut session = session(&[0.0, 5.0]);
         session.set_bars(4);
         assert_eq!(beats(&session), [0.0, 5.0, 8.0, 13.0]);
         session.set_bars(1);
         assert_eq!(beats(&session), [0.0]);
-        session.undo();
-        assert_eq!(beats(&session), [0.0, 5.0, 8.0, 13.0]);
+        // Saved and opened, too.
+        session.project = Project::from_json(&session.project.to_json()).unwrap();
+        session.set_bars(2);
+        assert_eq!(beats(&session), [0.0, 5.0]);
+        session.set_bars(8);
+        let all = [0.0, 5.0, 8.0, 13.0, 16.0, 21.0, 24.0, 29.0];
+        assert_eq!(beats(&session), all);
+        assert_eq!(session.current().spare_bars, 0);
+    }
+
+    #[test]
+    fn an_empty_bar_kept_aside_comes_back_empty() {
+        let mut session = session(&[0.0, 13.0]);
+        session.clip_mut().bars = 4;
+        session.set_bars(1);
+        session.set_bars(2);
+        assert_eq!(beats(&session), [0.0]);
+        session.set_bars(4);
+        assert_eq!(beats(&session), [0.0, 13.0]);
+    }
+
+    #[test]
+    fn a_change_to_a_repeating_clip_is_repeated_too() {
+        let mut session = session(&[0.0]);
+        session.set_bars(4);
+        session.set_bars(2);
+        assert_eq!(session.current().spare_bars, 0);
+        session.clip_mut().notes[0].beat = 1.0;
+        session.set_bars(4);
+        assert_eq!(beats(&session), [1.0, 9.0]);
+    }
+
+    #[test]
+    fn a_clip_with_only_hidden_notes_is_not_overwritten() {
+        let mut session = session(&[5.0]);
+        session.set_bars(1);
+        let mut other = session.current().clone();
+        other.clear();
+        assert_eq!(session.paste_clip(other), Some(1));
+        assert_eq!(session.project.clips[0].spare.len(), 1);
     }
 
     #[test]

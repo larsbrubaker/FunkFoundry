@@ -176,6 +176,10 @@ fn draw_tools(pen: &mut Pen, view: &View, hover: Option<Target>) {
         let hover = lit(Target::Bars(n));
         let on = clip.bars == n;
         labelled(pen, bars(i), &n.to_string(), on, hover, ACCENT);
+        if clip.spare_bars == n {
+            // Notes are waiting there.
+            pen.outline(bars(i), 6.0, 1.5, ACCENT);
+        }
     }
     let hover = lit(Target::AutoLength);
     labelled(pen, AUTO, "AUTO", view.auto_length, hover, GREEN);

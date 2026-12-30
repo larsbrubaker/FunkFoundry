@@ -51,6 +51,8 @@ Songs save themselves in `Music/Beatwell/Songs`, audio goes to `Music/Beatwell/R
 neither ever replaces another file. Double-click a clip, or click the song's name, to rename it.
 SONGS also has a demo tune to take apart.
 
+A clip made shorter keeps the notes that no longer fit, and shows them again when it is made longer.
+
 `beatwell listen "My song" picture.png` measures a song (loudness, balance, each bank and section)
 and writes out its notes, so an assistant that cannot hear can still give feedback. It takes WAV files
 too.
@@ -61,11 +63,16 @@ too.
 | --- | --- |
 | Bank A / B / C / D | Drums / percussion / bass / keys (both tonal banks are in A minor pentatonic) |
 | Pressure on a held bass or keys pad | Opens the sound and adds vibrato |
-| K1 to K6 | Filter (low-pass left, high-pass right), resonance, drive, delay, reverb, tune |
+| K1 to K6 | Filter (low-pass left, high-pass right), resonance, drive, delay, reverb, tune (bends notes that are sounding, a semitone at a time) |
 | F1 to F6 | Drums, percussion, bass, keys, note length, master |
 | REC | Records into the clip, or your launches into the song |
 | PLAY / STOP | Plays / stops the clip or the song; STOP again goes back to the first section |
 | << / >> | Undoes the last pass or edit / switches the click |
+
+The MPD26 does not say which bank is chosen, and its own presets give neighbouring banks four notes in
+common, so the bank can only be guessed from them. `mpd26/beatwell-preset-01.syx` (or `-30`, for that
+slot) gives every bank its own: A 36-51, B 52-67, C 68-83, D 84-99. Play the file to the unit with any
+SysEx program while it is in Preset Mode, then use LEARN in each bank. The presets it replaced are there too.
 
 Without the unit: click the pads, or use `Z X C V`, `A S D F`, `Q W E R`, `1 2 3 4`. Space plays and
 stops, Enter records, Backspace undoes, B changes bank.

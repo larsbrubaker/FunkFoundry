@@ -62,7 +62,7 @@ impl State {
             self.take = Some(pass);
         }
         self.session.touch();
-        if self.session.auto_length && self.session.project.clips[clip].notes.is_empty() {
+        if self.session.auto_length && self.session.project.clips[clip].vacant() {
             // As long as can be, until REC says where it ends.
             self.session.project.clips[clip].bars = MAX_BARS;
             self.growing = Some(clip);
@@ -264,6 +264,18 @@ impl State {
             }
         }
         self.send_all();
+    }
+
+    pub fn set_bars(&mut self, bars: usize) {
+        self.edit(|s| s.set_bars(bars));
+        let clip = self.session.current();
+        if clip.spare_bars > 0 {
+            let (n, bars) = (clip.spare.len(), clip.spare_bars);
+            let notes = if n == 1 { "note is" } else { "notes are" };
+            self.hint = Some(format!(
+                "{n} {notes} hidden, not lost: {bars} BARS brings everything back"
+            ));
+        }
     }
 
     pub fn set_kit(&mut self, kit: usize) {

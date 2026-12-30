@@ -331,7 +331,7 @@ impl Engine {
         let mut mix = [[0.0f32; 2]; CHUNK];
         for voice in self.voices.iter_mut().filter(|v| v.active()) {
             let level = self.levels[voice.pad as usize / 16 % 4];
-            voice.render(&mut mix[..frames], level);
+            voice.render(&mut mix[..frames], level, self.tune);
         }
         let master = self.levels[5];
         let taping = self.shared.taping.load(Relaxed);

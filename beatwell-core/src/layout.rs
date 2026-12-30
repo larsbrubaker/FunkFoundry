@@ -96,12 +96,14 @@ impl Layout {
         }
     }
 
-    /// The pad a note belongs to; `bank` wins when two banks send the same note.
+    /// The pad a note belongs to; `bank` wins when two banks send the same note. If neither is
+    /// `bank`, the player has just changed to one of them, and a new bank is entered at pad 1
+    /// sooner than at pad 13.
     pub fn pad(&self, ch: u8, note: u8, bank: usize) -> Option<usize> {
         let hit = |i: &usize| self.pads[*i].is_some_and(|k| k.matches(ch, note));
         (bank * 16..bank * 16 + 16)
             .find(hit)
-            .or_else(|| (0..PADS).find(hit))
+            .or_else(|| (0..PADS).filter(hit).min_by_key(|i| i % 16))
     }
 
     /// Like [`pad`](Self::pad), but every note plays something: the flag is false for a guess.

@@ -427,7 +427,7 @@ impl Studio {
             Target::Clip(i) if state.launching => state.launch(i),
             Target::Clip(i) => state.select_clip(i),
             Target::SongMode(on) => state.set_song_mode(on),
-            Target::Bars(bars) => state.edit(|s| s.set_bars(bars)),
+            Target::Bars(bars) => state.set_bars(bars),
             Target::CopyClip => {
                 if state.edit(Session::copy_clip) {
                     let clip = state.session.clip;

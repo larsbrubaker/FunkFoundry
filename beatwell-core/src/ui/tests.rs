@@ -524,3 +524,16 @@ impl Rig {
         }
     }
 }
+
+#[test]
+fn a_shorter_clip_says_its_notes_are_only_hidden() {
+    let mut rig = Rig::arranging();
+    rig.click_at(cell(0, 0));
+    rig.click_at(cell(20, 3));
+    rig.hub.lock().set_bars(1);
+    assert_eq!(rig.places(), [(0.0, 0)]);
+    assert!(rig.hint().contains("1 note is hidden") && rig.hint().contains("2 BARS"));
+    rig.picture("hidden");
+    rig.hub.lock().set_bars(2);
+    assert_eq!(rig.places(), [(0.0, 0), (5.0, 3)]);
+}

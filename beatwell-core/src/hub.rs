@@ -539,6 +539,20 @@ mod tests {
     }
 
     #[test]
+    fn a_bank_reached_past_another_starts_at_its_own_first_pad() {
+        for (from, to) in [(0usize, 2usize), (0, 3), (1, 3), (2, 0), (3, 0), (3, 1)] {
+            let (hub, _rx) = hub();
+            let first = |bank: usize| [36u8, 48, 60, 72][bank];
+            hub.midi(&[0x90, first(from) + 6, 100]);
+            assert_eq!(hub.lock().bank, from);
+            for i in 0..16 {
+                hub.midi(&[0x90, first(to) + i, 100]);
+                assert_eq!(hub.lock().pads[to * 16 + i as usize].hits, 1);
+            }
+        }
+    }
+
+    #[test]
     fn playing_within_a_bank_never_leaves_it() {
         for (bank, first) in [36u8, 48, 60, 72].into_iter().enumerate() {
             let (hub, _rx) = hub();
