@@ -2,14 +2,20 @@
 //!
 //! Every MPD26 preset sends different notes and CC numbers, and Akai publishes no table of them, so
 //! the map is learned from the unit: [`Learn`] asks for one control at a time and takes the next
-//! message that no other control has claimed. Until then the pads are assumed to be chromatic from
-//! note 36, and an unknown note still plays ([`Layout::pad_or_guess`]).
+//! message that no other control has claimed. Until then the pads are assumed to send what a real
+//! unit was recorded sending: 16 notes in a row from 36, and each bank an octave above the last.
+//!
+//! So neighbouring banks share four notes, and the bank buttons send nothing at all. A shared note
+//! is taken to belong to the bank in use ([`Layout::pad`]); only a note that bank does not have
+//! says the player has changed bank.
 
 use crate::midi::{Midi, Transport};
 use serde::{Deserialize, Serialize};
 
 pub const BANKS: usize = 4;
 pub const PADS: usize = 16 * BANKS;
+/// How far apart the first notes of neighbouring banks are.
+const BANK_STEP: usize = 12;
 pub const TRANSPORT: [Transport; 5] = [
     Transport::Rewind,
     Transport::Forward,
@@ -52,11 +58,11 @@ pub struct Layout {
 impl Default for Layout {
     fn default() -> Self {
         Self {
-            pads: (0..PADS as u8)
+            pads: (0..PADS)
                 .map(|i| {
                     Some(Key {
                         ch: None,
-                        num: 36 + i,
+                        num: (36 + i / 16 * BANK_STEP + i % 16) as u8,
                     })
                 })
                 .collect(),
@@ -69,8 +75,12 @@ impl Default for Layout {
 
 impl Layout {
     pub fn from_json(json: &str) -> Option<Self> {
-        let layout: Self = serde_json::from_str(json).ok()?;
-        (layout.pads.len() == PADS).then_some(layout)
+        let mut layout: Self = serde_json::from_str(json).ok()?;
+        if layout.pads.len() != PADS {
+            return None;
+        }
+        layout.fill_banks();
+        Some(layout)
     }
 
     pub fn to_json(&self) -> String {
@@ -111,6 +121,34 @@ impl Layout {
             .map(Control::Fader)
             .or_else(|| find(&self.knobs).map(Control::Knob))
             .or_else(|| find(&self.transport).map(Control::Transport))
+    }
+
+    /// Places the other banks around one learned as 16 notes in a row, an octave apart as the unit
+    /// numbers them. Only pads never learned change: those have no channel yet.
+    fn fill_banks(&mut self) {
+        let first_note = |bank: usize| {
+            let keys = &self.pads[bank * 16..bank * 16 + 16];
+            let first = keys[0]?.num as usize;
+            let in_order = keys
+                .iter()
+                .enumerate()
+                .all(|(i, key)| key.is_some_and(|k| k.ch.is_some() && k.num as usize == first + i));
+            in_order.then_some(first)
+        };
+        let Some((bank, first)) = (0..BANKS).find_map(|b| Some((b, first_note(b)?))) else {
+            return;
+        };
+        for (i, key) in self.pads.iter_mut().enumerate() {
+            if key.is_none_or(|k| k.ch.is_none()) {
+                let note = (first + i / 16 * BANK_STEP + i % 16)
+                    .checked_sub(bank * BANK_STEP)
+                    .filter(|n| *n < 128);
+                *key = note.map(|n| Key {
+                    ch: None,
+                    num: n as u8,
+                });
+            }
+        }
     }
 
     fn set(&mut self, control: Control, key: Key) {
@@ -194,6 +232,7 @@ impl Learn {
                         num: note,
                     },
                 );
+                layout.fill_banks();
             }
             (Control::Fader(_) | Control::Knob(_), Midi::Control { ch, cc, .. })
             | (Control::Transport(_), Midi::Control { ch, cc, value: 1.. }) => {
@@ -223,6 +262,10 @@ impl Learn {
 
     pub fn prompt(&self) -> String {
         match self.target {
+            // Which bank the unit is on cannot be seen from here, so it has to be asked for.
+            Control::Pad(i) if i % 16 == 0 => {
+                format!("BANK {}, then PAD 1", ["A", "B", "C", "D"][self.bank])
+            }
             Control::Pad(i) => {
                 format!(
                     "Hit PAD {} (bank {})",
@@ -300,5 +343,65 @@ mod tests {
             assert!(layout.pad_or_guess(0, n, 3).0 < PADS);
         }
         assert!(!layout.pad_or_guess(0, 5, 0).1);
+    }
+
+    /// Learns the pads of `bank` as `notes`, in order.
+    fn learn_bank(layout: &mut Layout, bank: usize, notes: impl Iterator<Item = u8>) {
+        let mut learn = Learn::new(bank);
+        for n in notes {
+            learn.offer(note(n), layout);
+        }
+    }
+
+    #[test]
+    fn a_bank_learned_in_order_places_the_others_an_octave_apart() {
+        let mut layout = Layout::default();
+        learn_bank(&mut layout, 1, 50..66);
+        for (bank, first) in [38, 50, 62, 74].into_iter().enumerate() {
+            for i in 0..16 {
+                assert_eq!(layout.pad(0, first + i, bank), Some(bank * 16 + i as usize));
+            }
+        }
+    }
+
+    #[test]
+    fn learned_pads_are_never_replaced_by_a_guess() {
+        let mut layout = Layout::default();
+        learn_bank(&mut layout, 1, (20..36).rev());
+        learn_bank(&mut layout, 0, 48..64);
+        assert_eq!(layout.pad(0, 35, 1), Some(16));
+        assert_eq!(layout.pad(0, 72, 2), Some(32));
+    }
+
+    #[test]
+    fn a_bank_out_of_order_or_unfinished_says_nothing_about_the_others() {
+        for notes in [(48..64).rev().collect::<Vec<u8>>(), (48..60).collect()] {
+            let mut layout = Layout::default();
+            learn_bank(&mut layout, 0, notes.into_iter());
+            assert_eq!(layout.pads[16..], Layout::default().pads[16..]);
+        }
+    }
+
+    #[test]
+    fn notes_past_the_end_of_midi_are_left_out() {
+        let mut layout = Layout::default();
+        learn_bank(&mut layout, 0, 90..106);
+        assert_eq!(layout.pad(0, 127, 2), Some(45));
+        assert_eq!(layout.pads[46..48], [None; 2]);
+        assert_eq!(layout.pads[50..], [None; 14]);
+    }
+
+    #[test]
+    fn a_map_saved_before_banks_were_filled_in_is_filled_in_when_loaded() {
+        let mut saved = Layout::default();
+        for i in 0..16 {
+            saved.pads[i] = Some(Key {
+                ch: Some(0),
+                num: 36 + i as u8,
+            });
+        }
+        let loaded = Layout::from_json(&saved.to_json()).unwrap();
+        assert_eq!(loaded.pad(0, 48, 1), Some(16));
+        assert_eq!(loaded.pad(0, 87, 0), Some(63));
     }
 }

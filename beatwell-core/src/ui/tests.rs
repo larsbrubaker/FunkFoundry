@@ -111,3 +111,15 @@ fn a_held_computer_key_strikes_once() {
     rig.app.on_key_up(Key::Char('s'), Modifiers::default());
     assert!(!rig.hub.lock().pads[5].down);
 }
+
+#[test]
+fn the_pointer_moves_a_fader_only_without_the_unit() {
+    let mut rig = Rig::new();
+    let before = rig.hub.lock().faders[0];
+    rig.hub.lock().device = Some("Akai MPD26".into());
+    rig.click(panel::fader(0));
+    assert_eq!(rig.hub.lock().faders[0], before);
+    rig.hub.lock().device = None;
+    rig.click(panel::fader(0));
+    assert_ne!(rig.hub.lock().faders[0], before);
+}

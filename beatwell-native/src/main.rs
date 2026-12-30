@@ -1,7 +1,8 @@
 //! # Beatwell for the desktop
 //!
 //! Opens the window (agg-gui-shell), listens to the MPD26 ([`ports`]) and plays the sound engine
-//! ([`output`]). The learned pad map is kept in the user's configuration folder.
+//! ([`output`]). The learned pad map and the last knob and fader positions are kept in the user's
+//! configuration folder.
 //!
 //! - `BEATWELL_MIDI=name` listens to the MIDI inputs whose name contains `name`, not "MPD26".
 //! - `BEATWELL_MUTE=1` runs without sound reaching the speakers.
@@ -14,7 +15,7 @@ mod ports;
 use agg_gui::App;
 use agg_gui_shell::{run, Frame, ShellConfig, ShellControl, ShellError, ShellHost, WgpuGfxCtx};
 use beatwell_core::ui::FeedbackSlot;
-use beatwell_core::{build_app, Hub, Layout};
+use beatwell_core::{build_app, Hub, Layout, Positions};
 use output::Output;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -23,7 +24,7 @@ struct Host {
     hub: Hub,
     feedback: FeedbackSlot,
     output: Output,
-    map: Option<PathBuf>,
+    folder: Option<PathBuf>,
     /// The time each frame took to paint, while a screenshot is being made.
     paints: Option<Vec<Duration>>,
 }
@@ -31,12 +32,7 @@ struct Host {
 impl ShellHost for Host {
     fn on_frame(&mut self, _app: &mut App, _frame: &Frame) {
         self.output.reopen_if_lost(&self.hub, &self.feedback);
-        let changed = self.hub.lock().take_changed_layout();
-        if let (Some(layout), Some(path)) = (changed, &self.map) {
-            if let Err(error) = save(path, &layout) {
-                self.hub.lock().hint = Some(format!("The pad map was not saved: {error}"));
-            }
-        }
+        self.save();
     }
 
     fn paint(&mut self, app: &mut App, ctx: &mut WgpuGfxCtx, frame: &Frame) {
@@ -48,6 +44,9 @@ impl ShellHost for Host {
     }
 
     fn on_exit(&mut self, _app: &mut App) {
+        // Even a control still moving a moment ago.
+        self.hub.lock().last_control = None;
+        self.save();
         if let Some(paints) = self.paints.as_mut().filter(|p| !p.is_empty()) {
             paints.sort();
             let at = |share: f64| paints[((paints.len() - 1) as f64 * share) as usize];
@@ -65,22 +64,48 @@ impl ShellHost for Host {
     }
 }
 
-fn save(path: &std::path::Path, layout: &Layout) -> std::io::Result<()> {
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
+const MAP: &str = "mpd26.json";
+const POSITIONS: &str = "positions.json";
+
+impl Host {
+    /// Writes what changed. Little enough, and seldom enough, to do on the interface's thread.
+    fn save(&mut self) {
+        let (layout, positions) = {
+            let mut state = self.hub.lock();
+            (state.take_changed_layout(), state.take_settled_positions())
+        };
+        let files = [
+            (MAP, layout.map(|l| l.to_json())),
+            (
+                POSITIONS,
+                positions.and_then(|p| serde_json::to_string(&p).ok()),
+            ),
+        ];
+        for (name, text) in files {
+            let (Some(text), Some(folder)) = (text, &self.folder) else {
+                continue;
+            };
+            let written = std::fs::create_dir_all(folder)
+                .and_then(|()| std::fs::write(folder.join(name), text));
+            if let Err(error) = written {
+                self.hub.lock().hint = Some(format!("{name} was not saved: {error}"));
+            }
+        }
     }
-    std::fs::write(path, layout.to_json())
 }
 
 fn main() -> Result<(), ShellError> {
-    let map = dirs::config_dir().map(|folder| folder.join("Beatwell").join("mpd26.json"));
-    let saved = map
-        .as_ref()
-        .and_then(|path| std::fs::read_to_string(path).ok());
-    let layout = saved
-        .and_then(|json| Layout::from_json(&json))
-        .unwrap_or_default();
-    let hub = Hub::new(layout);
+    let folder = dirs::config_dir().map(|folder| folder.join("Beatwell"));
+    let read = |name| std::fs::read_to_string(folder.as_ref()?.join(name)).ok();
+    let hub = Hub::new(
+        read(MAP)
+            .and_then(|json| Layout::from_json(&json))
+            .unwrap_or_default(),
+    );
+    let positions = read(POSITIONS).and_then(|json| serde_json::from_str::<Positions>(&json).ok());
+    if let Some(positions) = positions {
+        hub.lock().restore(positions);
+    }
     let feedback = FeedbackSlot::default();
 
     let mut config = ShellConfig::new("Beatwell")
@@ -105,7 +130,7 @@ fn main() -> Result<(), ShellError> {
                 hub,
                 feedback,
                 output,
-                map,
+                folder,
                 paints,
             },
         ))

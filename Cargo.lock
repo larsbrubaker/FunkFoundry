@@ -617,6 +617,7 @@ dependencies = [
  "cpal",
  "dirs 6.0.0",
  "midir",
+ "serde_json",
 ]
 
 [[package]]

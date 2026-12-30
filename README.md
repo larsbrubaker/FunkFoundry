@@ -14,9 +14,16 @@ Plug the MPD26 in before or after starting; Beatwell finds it either way.
 ## First run: LEARN MY MPD26
 
 Each MPD26 preset sends different notes and CC numbers, so Beatwell learns yours. Press **LEARN MY
-MPD26** and follow the display: hit pads 1 to 16, move the faders, turn the knobs, press the
-transport buttons. The map is saved. Until then the pads are taken to run up from note 36, and any
-other note still plays something. To map pads of another bank, choose that bank first.
+MPD26** and follow the display: choose bank A on the unit, hit pads 1 to 16, move the faders, turn
+the knobs, press the transport buttons. The map is saved. The other banks are taken to start an
+octave apart; if yours do not, choose the bank on screen and on the unit and press LEARN again.
+
+The unit's bank buttons send nothing, so Beatwell sees a change of bank from the notes. Pads 13 to 16
+send the same notes as pads 1 to 4 of the next bank: after changing bank, hit any of pads 5 to 12 and
+Beatwell follows.
+
+Knobs and faders cannot be read either until they move. Beatwell starts from where they last were and
+marks each "move me" until the unit reports it.
 
 The knobs must send control changes, not increments (NRPN), which is one of their edit modes.
 

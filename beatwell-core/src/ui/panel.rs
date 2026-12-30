@@ -319,19 +319,28 @@ fn draw_fader(pen: &mut Pen, view: &View, i: usize) {
         2.0,
         tint.with_alpha(0.5 + fresh * 0.5),
     );
+    let unsure = view.unsure_faders[i];
     let cap = Area::new(x - 23.0, y - 13.0, 46.0, 26.0);
     if fresh > 0.0 {
         pen.fill(cap.grow(5.0), 10.0, tint.with_alpha(fresh * 0.3));
     }
+    let metal = |c: Color| if unsure { c.with_alpha(0.3) } else { c };
     pen.shade(
         cap,
         5.0,
-        Color::from_rgb8(112, 117, 138),
-        Color::from_rgb8(58, 61, 77),
+        metal(Color::from_rgb8(112, 117, 138)),
+        metal(Color::from_rgb8(58, 61, 77)),
     );
+    if unsure {
+        pen.outline(cap, 5.0, 1.0, DIM.with_alpha(0.7));
+    }
     pen.fill(Area::new(cap.x + 3.0, y - 1.5, cap.w - 6.0, 3.0), 1.5, tint);
     pen.mono(
-        &format!("{:.0}", value * 127.0),
+        &if unsure {
+            "move me".into()
+        } else {
+            format!("{:.0}", value * 127.0)
+        },
         x,
         area.y + 17.0,
         11.0,
@@ -415,7 +424,12 @@ fn draw_knob(pen: &mut Pen, view: &View, i: usize, hover: Option<Target>) {
         Color::from_rgb8(36, 38, 50),
     );
     pen.ring(center, 27.0, 1.0, Color::from_rgba8(255, 255, 255, 40));
-    pen.lines(&[point(value, 13.0), point(value, 23.0)], false, 3.5, INK);
+    pen.lines(
+        &[point(value, 13.0), point(value, 23.0)],
+        false,
+        3.5,
+        if view.unsure_knobs[i] { FAINT } else { INK },
+    );
     pen.text(
         KNOB_NAMES[i],
         center.0,
@@ -426,6 +440,8 @@ fn draw_knob(pen: &mut Pen, view: &View, i: usize, hover: Option<Target>) {
     );
     let detail = if fresh > 0.0 {
         knob_text(i, value as f32)
+    } else if view.unsure_knobs[i] {
+        "move me".into()
     } else {
         format!("K{}", i + 1)
     };

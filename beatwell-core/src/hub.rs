@@ -5,11 +5,22 @@ use crate::layout::{Control, Layout, Learn, PADS, TRANSPORT};
 use crate::midi::{self, Midi, Transport};
 use crate::synth::Command;
 use rtrb::Producer;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const LOG_LINES: usize = 64;
+/// How long after its last move a control counts as at rest.
+const SETTLE: Duration = Duration::from_millis(700);
+
+/// Where the knobs and faders were, kept between runs. The unit cannot be asked: it only says
+/// where a control is when that control moves.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Positions {
+    pub faders: [f32; 6],
+    pub knobs: [f32; 6],
+}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct PadState {
@@ -25,6 +36,9 @@ pub struct State {
     /// 0 to 1.
     pub faders: [f32; 6],
     pub knobs: [f32; 6],
+    /// Whether the unit has said where each one is since it was connected.
+    pub faders_known: [bool; 6],
+    pub knobs_known: [bool; 6],
     pub bank: usize,
     pub kit: usize,
     pub bpm: f32,
@@ -44,6 +58,7 @@ pub struct State {
     pub hint: Option<String>,
     commands: Option<Producer<Command>>,
     layout_changed: bool,
+    positions_changed: bool,
     /// Which pad each held note struck, so its release finds that pad after a bank change.
     sounding: Vec<((u8, u8), usize)>,
 }
@@ -85,12 +100,14 @@ impl State {
 
     pub fn set_fader(&mut self, i: usize, value: f32) {
         self.faders[i] = value.clamp(0.0, 1.0);
+        self.positions_changed = true;
         self.last_control = Some((Control::Fader(i), Instant::now()));
         self.send(Command::Fader(i as u8, self.faders[i]));
     }
 
     pub fn set_knob(&mut self, i: usize, value: f32) {
         self.knobs[i] = value.clamp(0.0, 1.0);
+        self.positions_changed = true;
         self.last_control = Some((Control::Knob(i), Instant::now()));
         self.send(Command::Knob(i as u8, self.knobs[i]));
     }
@@ -154,9 +171,32 @@ impl State {
         self.send(Command::Click(self.click));
     }
 
+    /// Takes up the positions of an earlier run, before the audio starts.
+    pub fn restore(&mut self, positions: Positions) {
+        self.faders = positions.faders.map(|v| v.clamp(0.0, 1.0));
+        self.knobs = positions.knobs.map(|v| v.clamp(0.0, 1.0));
+    }
+
+    /// The positions, once, after they changed and came to rest.
+    pub fn take_settled_positions(&mut self) -> Option<Positions> {
+        let resting = self
+            .last_control
+            .is_none_or(|(_, at)| at.elapsed() > SETTLE);
+        (resting && std::mem::take(&mut self.positions_changed)).then_some(Positions {
+            faders: self.faders,
+            knobs: self.knobs,
+        })
+    }
+
     /// Forgets the unit; nothing may stay held once it can no longer say "released".
     pub fn detach_device(&mut self) {
         self.device = None;
+        self.faders_known = [false; 6];
+        self.knobs_known = [false; 6];
+        self.release_all();
+    }
+
+    fn release_all(&mut self) {
         self.sounding.clear();
         for pad in 0..PADS {
             if self.pads[pad].down {
@@ -225,8 +265,14 @@ impl State {
                 }
             }
             Midi::Control { ch, cc, value } => match self.layout.control(ch, cc) {
-                Some(Control::Fader(i)) => self.set_fader(i, value as f32 / 127.0),
-                Some(Control::Knob(i)) => self.set_knob(i, value as f32 / 127.0),
+                Some(Control::Fader(i)) => {
+                    self.faders_known[i] = true;
+                    self.set_fader(i, value as f32 / 127.0);
+                }
+                Some(Control::Knob(i)) => {
+                    self.knobs_known[i] = true;
+                    self.set_knob(i, value as f32 / 127.0);
+                }
                 Some(Control::Transport(i)) if value > 0 && self.learn.is_none() => {
                     self.transport(TRANSPORT[i])
                 }
@@ -236,6 +282,14 @@ impl State {
                 }
             },
             Midi::Transport(t) => self.transport(t),
+            Midi::NotesOff => self.release_all(),
+            Midi::ResetControllers => {
+                for pad in 0..PADS {
+                    if self.pads[pad].pressure > 0 {
+                        self.press(pad, 0);
+                    }
+                }
+            }
             Midi::Program { .. } | Midi::Tick | Midi::Other => {}
         }
     }
@@ -250,6 +304,8 @@ impl Hub {
             pads: [PadState::default(); PADS],
             faders: [0.85, 0.75, 0.8, 0.7, 0.5, 0.8],
             knobs: [0.5, 0.2, 0.15, 0.15, 0.2, 0.5],
+            faders_known: [false; 6],
+            knobs_known: [false; 6],
             bank: 0,
             kit: 0,
             bpm: 96.0,
@@ -266,6 +322,7 @@ impl Hub {
             hint: None,
             commands: None,
             layout_changed: false,
+            positions_changed: false,
             sounding: Vec::new(),
         })))
     }
@@ -343,5 +400,68 @@ mod tests {
         let _ = rx.pop();
         hub.lock().detach_device();
         assert_eq!(rx.pop(), Ok(Command::Release { pad: 0 }));
+    }
+
+    #[test]
+    fn a_control_is_known_once_the_unit_moves_it() {
+        let (hub, _rx) = hub();
+        let mut learn = Learn::new(0);
+        learn.aim(Control::Fader(2));
+        hub.lock().learn = Some(learn);
+        hub.midi(&[0xB0, 3, 127]);
+        let mut state = hub.lock();
+        assert_eq!(
+            state.faders_known,
+            [false, false, true, false, false, false]
+        );
+        assert_eq!(state.take_settled_positions(), None, "still moving");
+        state.last_control = None;
+        assert_eq!(state.take_settled_positions().unwrap().faders[2], 1.0);
+        assert_eq!(state.take_settled_positions(), None, "saved once");
+        state.detach_device();
+        assert_eq!(state.faders_known, [false; 6]);
+    }
+
+    #[test]
+    fn all_notes_off_lets_every_pad_go() {
+        let (hub, _rx) = hub();
+        hub.midi(&[0x90, 36, 80]);
+        hub.midi(&[0x90, 80, 80]);
+        hub.midi(&[0xB0, 123, 0]);
+        assert!(hub.lock().pads.iter().all(|p| !p.down));
+        assert_eq!(hub.lock().hint, None);
+    }
+
+    /// What a real MPD26 sent as its banks A, B, C and D were chosen in turn, with pads 1 to 16
+    /// hit in each. (The one slip in the recording, a skipped pad in D, is left out.)
+    #[test]
+    fn a_real_unit_changes_bank_once_for_each_bank_chosen() {
+        let (hub, _rx) = hub();
+        let mut shown = Vec::new();
+        for first in [36u8, 48, 60, 72] {
+            for note in first..first + 16 {
+                hub.midi(&[0x90, note, 100]);
+                hub.midi(&[0x80, note, 0]);
+                shown.push(hub.lock().bank);
+            }
+        }
+        shown.dedup();
+        assert_eq!(shown, [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn playing_within_a_bank_never_leaves_it() {
+        for (bank, first) in [36u8, 48, 60, 72].into_iter().enumerate() {
+            let (hub, _rx) = hub();
+            // A pad only this bank has, then every pad in a jumbled order.
+            hub.midi(&[0x90, [40, 56, 68, 80][bank], 100]);
+            for i in 0..64u8 {
+                let pad = i % 16 * 7 % 16;
+                hub.midi(&[0x90, first + pad, 100]);
+                let state = hub.lock();
+                assert_eq!(state.bank, bank);
+                assert!(state.pads[bank * 16 + pad as usize].hits > 0);
+            }
+        }
     }
 }

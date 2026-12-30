@@ -15,6 +15,6 @@ pub mod midi;
 pub mod synth;
 pub mod ui;
 
-pub use hub::Hub;
+pub use hub::{Hub, Positions};
 pub use layout::{Control, Layout};
 pub use ui::build_app;

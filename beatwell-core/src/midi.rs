@@ -41,6 +41,10 @@ pub enum Midi {
         program: u8,
     },
     Transport(Transport),
+    /// All notes or all sound off: the unit's Kill MIDI page.
+    NotesOff,
+    /// Reset all controllers, from the same page.
+    ResetControllers,
     /// Timing clock and active sensing, which arrive constantly and mean nothing here.
     Tick,
     Other,
@@ -57,6 +61,10 @@ pub fn parse(bytes: &[u8]) -> Midi {
         (0x90, Some(note), Some(0)) | (0x80, Some(note), Some(_)) => Midi::NoteOff { ch, note },
         (0x90, Some(note), Some(vel)) => Midi::NoteOn { ch, note, vel },
         (0xA0, Some(note), Some(value)) => Midi::PolyPressure { ch, note, value },
+        // From 120 up a control change is an instruction, not the position of a control.
+        (0xB0, Some(120 | 123..), Some(_)) => Midi::NotesOff,
+        (0xB0, Some(121), Some(_)) => Midi::ResetControllers,
+        (0xB0, Some(122), Some(_)) => Midi::Other,
         (0xB0, Some(cc), Some(value)) => Midi::Control { ch, cc, value },
         (0xC0, Some(program), _) => Midi::Program { ch, program },
         (0xD0, Some(value), _) => Midi::ChannelPressure { ch, value },
@@ -126,6 +134,8 @@ pub fn describe(bytes: &[u8]) -> String {
             format!("PROGRAM        {program:>3}           ch{}", ch + 1)
         }
         Midi::Transport(t) => format!("TRANSPORT {t:?}"),
+        Midi::NotesOff => "ALL NOTES OFF".into(),
+        Midi::ResetControllers => "RESET CONTROLLERS".into(),
         Midi::Tick => "CLOCK".into(),
         Midi::Other => {
             let hex: Vec<String> = bytes.iter().take(12).map(|b| format!("{b:02X}")).collect();
@@ -184,6 +194,13 @@ mod tests {
         );
         assert_eq!(parse(&[0xFC]), Midi::Transport(Transport::Stop));
         assert_eq!(parse(&[0xF8]), Midi::Tick);
+    }
+
+    #[test]
+    fn kill_midi_is_not_a_knob() {
+        assert_eq!(parse(&[0xB0, 123, 0]), Midi::NotesOff);
+        assert_eq!(parse(&[0xB3, 121, 0]), Midi::ResetControllers);
+        assert!(matches!(parse(&[0xB0, 119, 127]), Midi::Control { .. }));
     }
 
     #[test]

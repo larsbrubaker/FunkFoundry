@@ -63,6 +63,9 @@ pub struct View {
     pads: [PadState; 64],
     faders: [f32; 6],
     knobs: [f32; 6],
+    /// Controls drawn where they were last seen, which the unit has not confirmed.
+    unsure_faders: [bool; 6],
+    unsure_knobs: [bool; 6],
     bank: usize,
     kit: usize,
     bpm: f32,
@@ -91,6 +94,8 @@ impl View {
             pads: state.pads,
             faders: state.faders,
             knobs: state.knobs,
+            unsure_faders: state.faders_known.map(|k| !k && state.device.is_some()),
+            unsure_knobs: state.knobs_known.map(|k| !k && state.device.is_some()),
             bank: state.bank,
             kit: state.kit,
             bpm: state.bpm,
@@ -205,12 +210,23 @@ impl Studio {
     fn target(&self, at: (f64, f64)) -> Option<Target> {
         let bank = self.hub.lock().bank;
         let learning = self.hub.lock().learn.is_some();
+        // With the unit connected its own knobs and faders decide; moving the picture of one
+        // would only make it wrong. They stay targets for the learn walk.
+        let movable = learning || self.hub.lock().device.is_none();
         let one = |area: Area, target| area.contains(at).then_some(target);
         let find = |n: usize, area: fn(usize) -> Area| (0..n).find(|i| area(*i).contains(at));
         find(16, panel::pad)
             .map(|i| Target::Control(Control::Pad(bank * 16 + i)))
-            .or_else(|| find(6, panel::fader).map(|i| Target::Control(Control::Fader(i))))
-            .or_else(|| find(6, panel::knob).map(|i| Target::Control(Control::Knob(i))))
+            .or_else(|| {
+                find(6, panel::fader)
+                    .filter(|_| movable)
+                    .map(|i| Target::Control(Control::Fader(i)))
+            })
+            .or_else(|| {
+                find(6, panel::knob)
+                    .filter(|_| movable)
+                    .map(|i| Target::Control(Control::Knob(i)))
+            })
             .or_else(|| find(5, panel::transport).map(|i| Target::Control(Control::Transport(i))))
             .or_else(|| find(4, panel::bank).map(Target::Bank))
             .or_else(|| find(3, stage::kit).map(Target::Kit))
