@@ -249,3 +249,66 @@ fn the_tune_knob_slides_held_notes_to_the_pitch_of_new_ones() {
         }
     }
 }
+
+/// A song whose pad 0 plays a steady level of 0.5 for `time` seconds, recorded at 24 kHz.
+fn own_sound(time: f32, held: bool) -> Project {
+    let frames = vec![[0.5; 2]; (24_000.0 * time) as usize];
+    let sample = std::sync::Arc::new(crate::sample::Sample::new(24_000, frames));
+    let mut sound = crate::sample::PadSound::new(0, "a.wav".into(), sample);
+    sound.level = 1.0;
+    sound.held = held;
+    let mut project = Project::new("");
+    project.sounds.push(sound);
+    project
+}
+
+/// How long pad 0 sounds when it is let go after 0.1 s.
+fn sounding_time(project: &Project) -> f32 {
+    let (mut tx, mut engine, feedback) = channel(RATE);
+    tx.push(Command::Score(Box::new(Score::new(project))))
+        .unwrap();
+    tx.push(Command::Strike {
+        pad: 0,
+        velocity: 127,
+    })
+    .unwrap();
+    seconds(&mut engine, 0.1);
+    assert_eq!(feedback.shared.voices.load(Relaxed), 1);
+    tx.push(Command::Release { pad: 0 }).unwrap();
+    let mut time = 0.1;
+    while feedback.shared.voices.load(Relaxed) > 0 && time < 5.0 {
+        seconds(&mut engine, 0.01);
+        time += 0.01;
+    }
+    time
+}
+
+#[test]
+fn an_own_sound_plays_at_its_own_speed_and_ends() {
+    let time = sounding_time(&own_sound(0.5, false));
+    assert!((time - 0.5).abs() < 0.03, "{time}");
+    let mut trimmed = own_sound(0.5, false);
+    trimmed.sounds[0].start = 0.1;
+    trimmed.sounds[0].end = 0.3;
+    let time = sounding_time(&trimmed);
+    assert!((time - 0.2).abs() < 0.03, "{time}");
+    let time = sounding_time(&own_sound(2.0, true));
+    assert!((0.1..0.6).contains(&time), "let go: {time}");
+}
+
+#[test]
+fn an_own_sound_taken_away_while_it_plays_stops() {
+    let (mut tx, mut engine, feedback) = channel(RATE);
+    let score = |p: &Project| Command::Score(Box::new(Score::new(p)));
+    tx.push(score(&own_sound(2.0, false))).unwrap();
+    tx.push(Command::Strike {
+        pad: 0,
+        velocity: 127,
+    })
+    .unwrap();
+    assert!(peak(&seconds(&mut engine, 0.1)) > 0.05);
+    tx.push(score(&Project::new(""))).unwrap();
+    let after = seconds(&mut engine, 0.1);
+    assert!(after.iter().all(|s| s.is_finite()));
+    assert_eq!(feedback.shared.voices.load(Relaxed), 0);
+}

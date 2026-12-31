@@ -20,6 +20,8 @@ struct Rig {
     /// Where the save dialog says to go; None cancels it.
     answer: Rc<RefCell<Option<std::path::PathBuf>>>,
     asked: Rc<RefCell<Vec<(String, Format)>>>,
+    /// What the open dialog gives; None cancels it.
+    opened: Rc<RefCell<Option<desk::Opened>>>,
     _folder: TestFolder,
 }
 
@@ -43,7 +45,20 @@ impl Rig {
             }
             receiver
         });
-        let app = build_app(hub.clone(), Rc::clone(&feedback), library.clone(), save_as);
+        let opened: Rc<RefCell<Option<desk::Opened>>> = Rc::default();
+        let chosen = Rc::clone(&opened);
+        let open_sound: OpenSound = Box::new(move || {
+            let (sender, receiver) = std::sync::mpsc::channel();
+            if let Some(file) = chosen.borrow_mut().take() {
+                sender.send(file).unwrap();
+            }
+            receiver
+        });
+        let dialogs = Dialogs {
+            save_as,
+            open_sound,
+        };
+        let app = build_app(hub.clone(), Rc::clone(&feedback), library.clone(), dialogs);
         let mut rig = Self {
             hub,
             feedback,
@@ -53,6 +68,7 @@ impl Rig {
             library,
             answer,
             asked,
+            opened,
             _folder: folder,
         };
         rig.draw();
@@ -721,4 +737,81 @@ fn a_coarse_grid_does_not_stretch_a_short_note_by_itself() {
     let end = (area.x + area.w - 2.0, area.y + 5.0);
     rig.drag(end, (end.0 + 2.0, end.1), Modifiers::default());
     assert_eq!(rig.notes()[0].length, STEP);
+}
+
+/// A WAV of 0.2 s of silence, then 0.6 s of sound, then 0.2 s of silence.
+fn clank() -> Vec<u8> {
+    let folder = TestFolder::new("clank");
+    let path = folder.0.join("clank.wav");
+    std::fs::create_dir_all(&folder.0).unwrap();
+    let mut writer = crate::wav::Writer::create(&path, 10_000).unwrap();
+    for i in 0..10_000 {
+        let on = (2000..8000).contains(&i) as u8 as f32;
+        let s = (i as f32 * 0.3).sin() * 0.6 * on * (1.0 - i as f32 / 12_000.0);
+        writer.push([s, s]).unwrap();
+    }
+    writer.flush().unwrap();
+    std::fs::read(&path).unwrap()
+}
+
+#[test]
+fn a_sound_is_loaded_trimmed_and_taken_back() {
+    let mut rig = Rig::new();
+    let sound = |rig: &Rig| rig.hub.lock().session.project.sound(0).cloned();
+    rig.click(panel::pad(0));
+    rig.draw();
+    rig.click(panel::SOUND);
+    // Cancelled: nothing changes.
+    rig.click(sound::LOAD);
+    rig.draw();
+    assert_eq!(sound(&rig), None);
+    *rig.opened.borrow_mut() = Some(("clank.wav".into(), Ok(clank())));
+    rig.click(sound::LOAD);
+    rig.draw();
+    let loaded = sound(&rig).unwrap();
+    assert!((loaded.start - 0.2).abs() < 0.01 && (loaded.end - 0.8).abs() < 0.01);
+    rig.draw();
+    rig.picture("sound");
+
+    let at = |share: f64| (sound::WAVE.x + sound::WAVE.w * share, sound::WAVE.y + 60.0);
+    rig.drag(at(0.78), at(0.5), Modifiers::default());
+    let trimmed = sound(&rig).unwrap();
+    assert!((trimmed.end - 0.5).abs() < 0.01, "{}", trimmed.end);
+    assert_eq!(trimmed.start, loaded.start);
+    rig.click(sound::HELD);
+    assert!(sound(&rig).unwrap().held);
+    let (x, y) = sound::LEVEL.center();
+    rig.drag((x, y), (x, y - 100.0), Modifiers::default());
+    assert!(sound(&rig).unwrap().level > trimmed.level * 1.9);
+
+    rig.click(sound::KIT);
+    assert_eq!(sound(&rig), None);
+    rig.control('z');
+    assert!(sound(&rig).unwrap().held, "undo brings it back");
+    for _ in 0..4 {
+        rig.control('z');
+    }
+    assert_eq!(sound(&rig), None);
+}
+
+#[test]
+fn files_dropped_on_a_pad_fill_it_and_the_next() {
+    let mut rig = Rig::new();
+    let file = |name: &str, bytes: Vec<u8>| agg_gui::DroppedFileData::new(name, bytes);
+    let (x, y) = panel::pad(6).center();
+    let files = vec![file("a.wav", clank()), file("b.wav", clank())];
+    rig.app.on_file_data_dropped(x, y, files);
+    rig.draw();
+    let pads: Vec<u8> = {
+        let state = rig.hub.lock();
+        state.session.project.sounds.iter().map(|s| s.pad).collect()
+    };
+    assert_eq!(pads, [6, 7]);
+    rig.app
+        .on_file_data_dropped(x, y, vec![file("c.txt", b"hello".to_vec())]);
+    assert!(rig.hint().contains("c.txt cannot be loaded"));
+    assert_eq!(rig.hub.lock().session.project.sounds.len(), 2);
+    rig.app
+        .on_file_data_dropped(1000.0, 850.0, vec![file("a.wav", clank())]);
+    assert!(rig.hint().contains("Drop sounds on a pad"));
 }

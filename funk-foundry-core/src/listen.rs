@@ -238,7 +238,7 @@ pub fn song(project: &Project) -> Result<Heard, String> {
 
     out.push_str("\nCLIPS  one column a sixteenth, | a bar; o soft, x medium, X hard, - held\n");
     for clip in project.clips.iter().filter(|c| !c.notes.is_empty()) {
-        write_clip(&mut out, clip, project.bpm);
+        write_clip(&mut out, project, clip);
     }
     out.push_str("\nWORTH A LOOK\n");
     let remarks = remarks(project, &whole, alone, &levels);
@@ -262,14 +262,22 @@ pub fn recording(name: &str, frames: &[Frame], rate: u32) -> Heard {
     }
 }
 
-fn pad_name(kit: usize, pad: usize) -> String {
+fn kit_name(kit: usize, pad: usize) -> String {
     match kit::sound(kit, pad) {
         Sound::Tone(tone) => note_name(tone.note),
-        Sound::Drum(_) => kit::label(pad).0,
+        Sound::Drum(_) | Sound::Sample(_) => kit::label(pad).0,
     }
 }
 
-fn write_clip(out: &mut String, clip: &Clip, bpm: f32) {
+fn pad_name(project: &Project, kit: usize, pad: usize) -> String {
+    match project.sound(pad) {
+        Some(sound) if sound.sample.is_some() => sound.name().chars().take(11).collect(),
+        _ => kit_name(kit, pad),
+    }
+}
+
+fn write_clip(out: &mut String, project: &Project, clip: &Clip) {
+    let bpm = project.bpm;
     let velocities = clip.notes.iter().map(|n| n.velocity);
     // How far notes sit from the grid; swing is not counted, being added later.
     let off: f64 = clip
@@ -318,7 +326,7 @@ fn write_clip(out: &mut String, clip: &Clip, bpm: f32) {
             let _ = writeln!(
                 out,
                 "    {:<11}|{}|",
-                pad_name(clip.kit, pad),
+                pad_name(project, clip.kit, pad),
                 bars.join("|")
             );
         }

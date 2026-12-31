@@ -70,7 +70,7 @@ impl Writer {
     }
 }
 
-/// Reads a WAV of 16 or 24-bit or float samples. A single channel is given to both sides.
+/// Reads a WAV of 8 to 32-bit or float samples. A single channel is given to both sides.
 pub fn read(bytes: &[u8]) -> Result<(u32, Vec<[f32; 2]>), String> {
     let word = |at: usize| bytes.get(at..at + 4).map(|b| [b[0], b[1], b[2], b[3]]);
     if word(0) != Some(*b"RIFF") || word(8) != Some(*b"WAVE") {
@@ -85,15 +85,26 @@ pub fn read(bytes: &[u8]) -> Result<(u32, Vec<[f32; 2]>), String> {
             b"fmt " if body.len() >= 16 => {
                 let half = |i: usize| u16::from_le_bytes([body[i], body[i + 1]]);
                 let rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
-                format = Some((half(2) as usize, rate, half(14)));
+                // The extensible kind says further on what it really is.
+                let kind = match half(0) {
+                    0xFFFE if body.len() >= 26 => half(24),
+                    kind => kind,
+                };
+                format = Some((half(2) as usize, rate, half(14), kind));
             }
             b"data" => {
-                let (channels, rate, bits) = format.ok_or("no format before the sound")?;
-                let sample: fn(&[u8]) -> f32 = match bits {
-                    16 => |b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32_768.0,
-                    24 => |b| i32::from_le_bytes([0, b[0], b[1], b[2]]) as f32 / 2_147_483_648.0,
-                    32 => |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
-                    _ => return Err(format!("{bits}-bit sound is not supported")),
+                let (channels, rate, bits, kind) = format.ok_or("no format before the sound")?;
+                let sample: fn(&[u8]) -> f32 = match (bits, kind) {
+                    (8, 1) => |b| (b[0] as f32 - 128.0) / 128.0,
+                    (16, 1) => |b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32_768.0,
+                    (24, 1) => {
+                        |b| i32::from_le_bytes([0, b[0], b[1], b[2]]) as f32 / 2_147_483_648.0
+                    }
+                    (32, 1) => {
+                        |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 / 2_147_483_648.0
+                    }
+                    (32, 3) => |b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                    _ => return Err(format!("{bits}-bit sound of kind {kind} is not supported")),
                 };
                 let width = bits as usize / 8;
                 if channels == 0 || rate == 0 {
@@ -134,6 +145,30 @@ mod tests {
             assert!((a - b).abs() < 1e-5);
         }
         assert!(Writer::create(&path, 44_100).is_err(), "never written over");
+    }
+
+    #[test]
+    fn every_width_of_sample_is_read() {
+        let file = |kind: u16, bits: u16, half: &[u8]| {
+            let mut f = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0".to_vec();
+            f.extend(kind.to_le_bytes());
+            f.extend([1, 0, 0x40, 0x1f, 0, 0, 0, 0, 0, 0, 0, 0]);
+            f.extend(bits.to_le_bytes());
+            f.extend(b"data");
+            f.extend((half.len() as u32).to_le_bytes());
+            f.extend(half);
+            read(&f)
+        };
+        for (kind, bits, half) in [
+            (1, 8, &[192][..]),
+            (1, 16, &[0, 0x40]),
+            (1, 24, &[0, 0, 0x40]),
+            (1, 32, &[0, 0, 0, 0x40]),
+            (3, 32, &0.5f32.to_le_bytes()),
+        ] {
+            assert_eq!(file(kind, bits, half), Ok((8000, vec![[0.5; 2]])), "{bits}");
+        }
+        assert!(file(3, 64, &[0; 8]).is_err());
     }
 
     #[test]

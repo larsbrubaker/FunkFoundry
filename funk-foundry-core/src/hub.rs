@@ -3,6 +3,7 @@
 
 mod launch;
 mod music;
+mod sounds;
 
 use crate::layout::{Control, Layout, Learn, PADS, TRANSPORT};
 use crate::library::Library;

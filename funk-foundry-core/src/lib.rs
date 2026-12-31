@@ -23,6 +23,7 @@ pub mod listen;
 pub mod midi;
 pub mod mixdown;
 pub mod mp3;
+pub mod sample;
 pub mod session;
 pub mod settings;
 pub mod song;

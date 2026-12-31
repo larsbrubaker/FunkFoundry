@@ -2,6 +2,7 @@
 //! copy that is edited; the audio thread plays a [`Score`](crate::synth::player::Score) made of it.
 
 use crate::hub::Positions;
+use crate::sample::PadSound;
 use crate::synth::kit::KITS;
 use serde::{Deserialize, Serialize};
 
@@ -165,6 +166,9 @@ pub struct Project {
     pub swing: f32,
     pub clips: Vec<Clip>,
     pub song: Vec<Section>,
+    /// The user's own sounds, at most one a pad.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sounds: Vec<PadSound>,
     /// Where the knobs and faders were, so the song can be mixed without the unit.
     #[serde(default)]
     pub mix: Option<Positions>,
@@ -182,6 +186,7 @@ impl Project {
             swing: SWING.0,
             clips: (0..CLIPS).map(Clip::new).collect(),
             song: Vec::new(),
+            sounds: Vec::new(),
             mix: None,
         }
     }
@@ -212,6 +217,12 @@ impl Project {
                 note.length = note.length.clamp(SHORTEST, MAX_BARS as f64 * BAR);
             }
         }
+        let mut seen = [false; 64];
+        project.sounds.retain(|s| {
+            let pad = seen.get_mut(s.pad as usize);
+            pad.is_some_and(|seen| !std::mem::replace(seen, true))
+        });
+        project.sounds.iter_mut().for_each(PadSound::tidy);
         project.song.retain(|s| s.clip < CLIPS);
         project.song.truncate(MAX_SECTIONS);
         for section in &mut project.song {
@@ -224,8 +235,19 @@ impl Project {
         serde_json::to_string_pretty(self).unwrap_or_default()
     }
 
+    /// The user's own sound on a pad.
+    pub fn sound(&self, pad: usize) -> Option<&PadSound> {
+        self.sounds.iter().find(|s| s.pad as usize == pad)
+    }
+
+    /// The names of files that could not be found or read.
+    pub fn missing_sounds(&self) -> Vec<&str> {
+        let missing = self.sounds.iter().filter(|s| s.sample.is_none());
+        missing.map(|s| s.file.as_str()).collect()
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.song.is_empty() && self.clips.iter().all(Clip::vacant)
+        self.song.is_empty() && self.sounds.is_empty() && self.clips.iter().all(Clip::vacant)
     }
 
     pub fn song_beats(&self) -> f64 {

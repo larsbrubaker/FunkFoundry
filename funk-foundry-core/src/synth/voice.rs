@@ -2,6 +2,7 @@
 
 use super::effects::Svf;
 use super::kit::{Drum, Sound, Tone, Wave};
+use crate::sample::{Cut, Sample};
 use std::f32::consts::TAU;
 
 /// The 808's six hi-hat oscillators, in Hz.
@@ -29,6 +30,8 @@ pub struct Voice {
     /// Semitones, on its way to where the knob is.
     tune: f32,
     phases: [f32; 6],
+    /// Frames into a sample.
+    place: f64,
     /// Falling levels. Drum: body, noise, metal, pitch drop. Tone: loudness, brightness.
     envelopes: [f32; 4],
     falls: [f32; 4],
@@ -74,6 +77,13 @@ fn turn(phase: &mut f32, step: f32) -> f32 {
     *phase
 }
 
+/// Between the middle two of four samples, on a smooth curve through all (Catmull-Rom).
+fn curve([a, b, c, d]: [f32; 4], t: f32) -> f32 {
+    let bend = 2.0 * a - 5.0 * b + 4.0 * c - d;
+    let twist = 3.0 * (b - c) + d - a;
+    b + 0.5 * t * (c - a + t * (bend + t * twist))
+}
+
 impl Voice {
     pub fn silent() -> Self {
         let sound = super::kit::sound(0, 0);
@@ -108,6 +118,7 @@ impl Voice {
             untuned: 0.0,
             tune,
             phases: [0.0; 6],
+            place: 0.0,
             envelopes: [0.0; 4],
             falls: [1.0; 4],
             fade: 1.0,
@@ -155,6 +166,16 @@ impl Voice {
                     },
                 )
             }
+            Sound::Sample(cut) => {
+                // Its pitch is how fast it is played.
+                voice.untuned = cut.rate / rate;
+                voice.place = cut.start as f64;
+                voice.envelopes = [1.0, 0.0, 0.0, 0.0];
+                voice.hold = hold
+                    .filter(|_| cut.held)
+                    .map(|seconds| (seconds * rate) as u32);
+                (cut.level * v.powf(1.5), 0.0)
+            }
         };
         voice.pitch = voice.untuned * 2f32.powf(tune / 12.0);
         voice.gain = [
@@ -170,7 +191,7 @@ impl Voice {
             Sound::Drum(_) => self.envelopes[0]
                 .max(self.envelopes[1])
                 .max(self.envelopes[2]),
-            Sound::Tone(_) => self.envelopes[0],
+            Sound::Tone(_) | Sound::Sample(_) => self.envelopes[0],
         };
         loudest * self.fade * self.gain[0].max(self.gain[1])
     }
@@ -181,9 +202,21 @@ impl Voice {
 
     /// Lets a tone go. Drums ring on: a pad is let go long before its cymbal ends.
     pub fn release(&mut self) {
-        if let (Sound::Tone(t), true) = (self.sound, self.held) {
-            self.held = false;
-            self.fade_by = fall(t.release * 2.0, self.rate);
+        let seconds = match self.sound {
+            Sound::Tone(t) => t.release * 2.0,
+            Sound::Sample(cut) if cut.held => 0.08,
+            _ => return,
+        };
+        if std::mem::take(&mut self.held) {
+            self.fade_by = fall(seconds, self.rate);
+        }
+    }
+
+    /// Makes way for the same pad struck again.
+    pub fn give_way(&mut self) {
+        match self.sound {
+            Sound::Sample(_) => self.choke_off(),
+            _ => self.release(),
         }
     }
 
@@ -191,8 +224,17 @@ impl Voice {
         self.fade_by = fall(0.03, self.rate);
     }
 
-    /// Adds the voice to `out`, sliding to `tune` semitones if the knob was turned.
-    pub fn render(&mut self, out: &mut [[f32; 2]], level: f32, tune: f32) {
+    /// Which recording it plays.
+    pub fn sample(&self) -> Option<u32> {
+        match self.sound {
+            Sound::Sample(cut) => Some(cut.id),
+            _ => None,
+        }
+    }
+
+    /// Adds the voice to `out`, sliding to `tune` semitones if the knob was turned. `sample` is
+    /// the recording it plays, if it does and that is still there.
+    pub fn render(&mut self, out: &mut [[f32; 2]], level: f32, tune: f32, sample: Option<&Sample>) {
         if self.tune != tune {
             let left = tune - self.tune;
             let share = (out.len() as f32 / (GLIDE * self.rate)).min(1.0);
@@ -207,6 +249,10 @@ impl Voice {
         match self.sound {
             Sound::Drum(d) => self.drum(d, out, level),
             Sound::Tone(t) => self.tone(t, out, level),
+            Sound::Sample(cut) => match sample {
+                Some(sample) => self.recorded(cut, sample, out, level),
+                None => self.envelopes[0] = 0.0,
+            },
         }
     }
 
@@ -305,13 +351,48 @@ impl Voice {
             self.envelopes[1] *= self.falls[1];
             let loudness = self.envelopes[0];
             self.add(frame, body * loudness, level);
-            if let Some(left) = &mut self.hold {
-                *left = left.saturating_sub(1);
-                if *left == 0 {
-                    self.hold = None;
-                    self.release();
-                }
+            self.count_down();
+        }
+    }
+
+    /// Lets go of a loop note whose time is up.
+    fn count_down(&mut self) {
+        if let Some(left) = &mut self.hold {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                self.hold = None;
+                self.release();
             }
+        }
+    }
+
+    fn recorded(&mut self, cut: Cut, sample: &Sample, out: &mut [[f32; 2]], level: f32) {
+        // Two milliseconds of fade-out: a trimmed sound seldom ends at zero.
+        let fade = (self.rate * 0.002 * self.pitch).max(1.0);
+        for frame in out {
+            let whole = self.place as usize;
+            if whole >= cut.end {
+                self.envelopes[0] = 0.0;
+                return;
+            }
+            let part = self.place.fract() as f32;
+            let at = |i: usize| sample.frames.get(i).copied().unwrap_or_default();
+            let around = [
+                at(whole.saturating_sub(1)),
+                at(whole),
+                at(whole + 1),
+                at(whole + 2),
+            ];
+            let end = ((cut.end as f64 - self.place) as f32 / fade).min(1.0);
+            let start = (self.age as f32 / (self.rate * 0.0005)).min(1.0);
+            let loud = self.fade * level * end * start;
+            for side in 0..2 {
+                frame[side] += curve(around.map(|f| f[side]), part) * loud * self.gain[side];
+            }
+            self.fade *= self.fade_by;
+            self.age += 1;
+            self.place += self.pitch as f64;
+            self.count_down();
         }
     }
 }

@@ -18,6 +18,7 @@ mod panel;
 mod pen;
 mod slide;
 mod snap;
+mod sound;
 mod stage;
 mod tempo;
 
@@ -33,7 +34,7 @@ use agg_gui::{
     App, Color, DrawCtx, Event, EventResult, Key, Modifiers, MouseButton, Point, Rect, Size,
     Visuals, Widget,
 };
-pub use desk::SaveAs;
+pub use desk::{read_sound, Dialogs, OpenSound, Opened, SaveAs};
 
 use copy::{remove_section, Copier, Focus};
 use desk::{Desk, Naming};
@@ -71,6 +72,7 @@ pub enum Page {
 enum Popup {
     Snap,
     Export,
+    Sound,
 }
 
 /// Anything the pointer can act on.
@@ -91,6 +93,16 @@ pub enum Target {
     Quantize,
     Snap(Option<Snap>),
     ClosePopup,
+    /// Opens the panel for a pad's own sound.
+    PadSound,
+    LoadSound,
+    HearSound,
+    KitSound,
+    /// Dragged up and down.
+    SoundLevel,
+    SoundHeld,
+    /// The picture of the sound, whose ends are dragged.
+    Trim,
     Click,
     Undo,
     Clear,
@@ -164,6 +176,8 @@ pub struct View {
     unsaved: bool,
     snap: Option<Snap>,
     popup: Option<Popup>,
+    /// The pad whose sound is being worked on.
+    sound_pad: usize,
     click: bool,
     device: Option<String>,
     audio: Result<String, String>,
@@ -214,6 +228,7 @@ impl View {
             unsaved: state.session.unsaved(),
             snap: state.snap,
             popup: None,
+            sound_pad: 0,
             click: state.click,
             device: state.device.clone(),
             audio: state.audio.clone(),
@@ -293,6 +308,9 @@ pub struct Studio {
     desk: Desk,
     tempo: TempoPanel,
     popup: Option<Popup>,
+    outline: sound::Outline,
+    /// Whether the end of the sound is being dragged, not its start.
+    trim_end: bool,
     seen_hits: [u64; 64],
     last_pad: Option<usize>,
     slide: Slide,
@@ -305,13 +323,13 @@ pub struct Studio {
     drawn: Instant,
 }
 
-/// Builds the interface over `hub`, with songs and recordings in `library`. `save_as` asks where
-/// an export goes.
-pub fn build_app(hub: Hub, feedback: FeedbackSlot, library: Library, save_as: SaveAs) -> App {
+/// Builds the interface over `hub`, with songs and recordings in `library`. `dialogs` asks for
+/// files.
+pub fn build_app(hub: Hub, feedback: FeedbackSlot, library: Library, dialogs: Dialogs) -> App {
     agg_gui::set_visuals(Visuals::dark());
     agg_gui::focus::request_focus(FOCUS);
     let now = Instant::now();
-    let desk = Desk::new(hub.clone(), library, save_as);
+    let desk = Desk::new(hub.clone(), library, dialogs);
     App::new(Box::new(Studio {
         bounds: Rect::default(),
         children: Vec::new(),
@@ -324,6 +342,8 @@ pub fn build_app(hub: Hub, feedback: FeedbackSlot, library: Library, save_as: Sa
         desk,
         tempo: TempoPanel::default(),
         popup: None,
+        outline: sound::Outline::default(),
+        trim_end: false,
         seen_hits: [0; 64],
         last_pad: None,
         slide: Slide::default(),
@@ -348,6 +368,12 @@ impl Studio {
         match self.popup {
             Some(Popup::Snap) => return Some(snap::target(at, self.page)),
             Some(Popup::Export) => return Some(export::target(at)),
+            Some(Popup::Sound) => {
+                return Some(match self.pad_at(at) {
+                    Some(pad) => Target::Control(Control::Pad(pad)),
+                    None => sound::target(at),
+                });
+            }
             None => {}
         }
         if let Some(target) = header::target(at, self.desk.songs.as_ref()) {
@@ -388,8 +414,62 @@ impl Studio {
             .or_else(|| one(stage::UNDO, Target::Undo))
             .or_else(|| one(stage::CLEAR, Target::Clear))
             .or_else(|| one(panel::LAUNCH, Target::Launching).filter(|_| !learning))
+            .or_else(|| one(panel::SOUND, Target::PadSound).filter(|_| !learning))
             .or_else(|| one(panel::LEARN, Target::Learn))
             .or_else(|| one(panel::SKIP, Target::Skip).filter(|_| learning))
+    }
+
+    /// The pad under a point of the page.
+    fn pad_at(&self, at: (f64, f64)) -> Option<usize> {
+        let i = (0..16).find(|i| panel::pad(*i).contains(at))?;
+        (self.page == Page::Play).then(|| self.hub.lock().bank * 16 + i)
+    }
+
+    /// The pad whose sound the panel is for: the one hit last.
+    fn sound_pad(&self) -> usize {
+        self.last_pad.unwrap_or_else(|| self.hub.lock().bank * 16)
+    }
+
+    fn press_sound(&mut self, target: Target, x: f64) -> bool {
+        let pad = self.sound_pad();
+        let mut state = self.hub.lock();
+        match target {
+            Target::PadSound => self.popup = Some(Popup::Sound),
+            Target::HearSound => state.audition(pad, 100),
+            Target::KitSound => state.set_sound(pad, None),
+            Target::SoundHeld => {
+                state.session.checkpoint();
+                state.change_sound(pad, |s| s.held = !s.held);
+            }
+            Target::Trim => {
+                state.session.checkpoint();
+                let sound = state.session.project.sound(pad);
+                self.trim_end = sound.is_some_and(|s| sound::nearer_end(s, x));
+                sound::trim(&mut state, pad, self.trim_end, x);
+            }
+            Target::SoundLevel => state.session.checkpoint(),
+            Target::LoadSound => {
+                drop(state);
+                self.desk.load_sound(pad);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Files let go over the window: sounds for the pad there and those after it.
+    fn dropped(&mut self, at: (f64, f64), files: Vec<(String, Result<Vec<u8>, String>)>) {
+        let Some(pad) = self.pad_at(at) else {
+            self.hub.lock().hint =
+                Some("Drop sounds on a pad, on the PLAY page, to play them there".into());
+            return;
+        };
+        let last = pad / 16 * 16 + 16;
+        for (pad, (name, bytes)) in (pad..last).zip(files) {
+            self.desk.give_sound(pad, &name, bytes);
+            self.last_pad = Some(pad);
+        }
+        self.popup = Some(Popup::Sound);
     }
 
     /// Presses that have to do with files, which take the hub's lock themselves.
@@ -440,6 +520,18 @@ impl Studio {
             _ => self.copier.focus,
         };
         if self.press_desk(target) {
+            return;
+        }
+        if self.press_sound(target, at.0) {
+            let pad = self.sound_pad();
+            let state = self.hub.lock();
+            let level = state.session.project.sound(pad).map_or(1.0, |s| s.level);
+            self.drag = Some(Drag {
+                target,
+                from: at.1,
+                value: level,
+                moved: false,
+            });
             return;
         }
         let mut state = self.hub.lock();
@@ -546,7 +638,14 @@ impl Studio {
             Target::Mute(i, bank) => {
                 state.edit(|s| s.change_section(i, |x| x.mutes[bank] = !x.mutes[bank]));
             }
-            // Seen to by `press_desk` and the tempo panel.
+            // Seen to by `press_desk`, `press_sound` and the tempo panel.
+            Target::PadSound
+            | Target::LoadSound
+            | Target::HearSound
+            | Target::KitSound
+            | Target::SoundLevel
+            | Target::SoundHeld
+            | Target::Trim => {}
             Target::CloseTempo
             | Target::Tap
             | Target::TempoStep(_)
@@ -582,6 +681,7 @@ impl Studio {
     fn drag_to(&mut self, drag: Drag, at: (f64, f64)) {
         let y = at.1;
         let up = (drag.from - y) as f32;
+        let sound_pad = self.sound_pad();
         let mut state = self.hub.lock();
         match drag.target {
             Target::Control(Control::Fader(i)) => state.set_fader(i, fader_value(y)),
@@ -590,6 +690,10 @@ impl Studio {
             Target::Swing => state.set_swing((drag.value + up / 6.0).round()),
             Target::Grid | Target::Velocity => self.editor.drag_to(&mut state, at),
             Target::Section(_) => self.slide.drag(at),
+            Target::Trim => sound::trim(&mut state, sound_pad, self.trim_end, at.0),
+            Target::SoundLevel => {
+                state.change_sound(sound_pad, |s| s.level = sound::level(drag.value, up));
+            }
             _ => {}
         }
     }
@@ -598,8 +702,18 @@ impl Studio {
         let Some(drag) = self.drag.take() else {
             return;
         };
+        let sound_pad = self.sound_pad();
         let mut state = self.hub.lock();
         match drag.target {
+            Target::HearSound => state.silence(sound_pad),
+            Target::Trim | Target::SoundLevel => {
+                state.session.drop_idle_checkpoint();
+                if drag.target == Target::Trim {
+                    // Heard at once, to trim by ear.
+                    state.audition(sound_pad, 100);
+                    state.silence(sound_pad);
+                }
+            }
             Target::Control(Control::Pad(i)) => state.release(i),
             Target::Label(i) => (0..4).for_each(|bank| state.silence(bank * 16 + i)),
             Target::Tempo if !drag.moved => self.tempo.show(),
@@ -687,6 +801,9 @@ impl Studio {
         match key {
             Key::Tab => {
                 self.page = if writing { Page::Play } else { Page::Arrange };
+                if self.popup == Some(Popup::Sound) {
+                    self.popup = None;
+                }
             }
             Key::Char(' ') => {
                 let playing = state.playing();
@@ -806,6 +923,7 @@ impl Studio {
             view.peak = feedback.shared.peak();
         }
         view.last_pad = self.last_pad;
+        view.sound_pad = self.sound_pad();
         self.motion.advance(dt);
         self.slide.advance(dt);
         view
@@ -873,6 +991,7 @@ impl Widget for Studio {
         tempo::draw(&mut pen, &view, self.hover);
         snap::draw(&mut pen, &view, self.hover);
         export::draw(&mut pen, &view, self.hover);
+        sound::draw(&mut pen, &view, &mut self.outline, self.hover);
         pen.finish();
 
         let settling = view.last_control.is_some_and(|(_, age)| age < FRESH);
@@ -933,8 +1052,15 @@ impl Widget for Studio {
                 ..
             } => {
                 let at = page(pos);
-                if self.target(at) == Some(Target::Grid) && !self.editor.dragging() {
-                    self.editor.remove_at(&mut self.hub.lock(), at);
+                match self.target(at) {
+                    Some(Target::Grid) if !self.editor.dragging() => {
+                        self.editor.remove_at(&mut self.hub.lock(), at);
+                    }
+                    Some(Target::Control(Control::Pad(pad))) => {
+                        self.last_pad = Some(pad);
+                        self.popup = Some(Popup::Sound);
+                    }
+                    _ => {}
                 }
                 EventResult::Consumed
             }
@@ -962,6 +1088,19 @@ impl Widget for Studio {
             Event::KeyDown { key, modifiers } => self.key_down(key, modifiers),
             Event::KeyUp { key, .. } => {
                 self.key_up(key);
+                EventResult::Consumed
+            }
+            Event::FileDropped { pos, paths } => {
+                let files = paths.iter().map(|path| {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    (name.into_owned(), desk::read_sound(path))
+                });
+                self.dropped(page(pos), files.collect());
+                EventResult::Consumed
+            }
+            Event::FileDataDropped { pos, files } => {
+                let files = files.iter().map(|f| (f.name.clone(), Ok(f.bytes.to_vec())));
+                self.dropped(page(pos), files.collect());
                 EventResult::Consumed
             }
             // Keys let go in another window are never reported.

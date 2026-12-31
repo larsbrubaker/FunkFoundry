@@ -3,7 +3,9 @@
 //! The score is made from the project on another thread and handed over whole, so nothing is
 //! allocated or freed here.
 
+use crate::sample::{Cut, Sample};
 use crate::song::{swung, Note, Project, Section, BAR, STEP};
+use std::sync::Arc;
 
 /// How much further than half a step a hit may be snapped forward: swing stretches some steps.
 const SWUNG: f64 = 0.065;
@@ -18,6 +20,8 @@ pub struct Part {
 pub struct Score {
     pub parts: Vec<Part>,
     pub song: Vec<Section>,
+    /// The user's own sounds by pad: which part to play, of what.
+    pub sounds: Vec<Option<(Cut, Arc<Sample>)>>,
 }
 
 impl Score {
@@ -37,7 +41,19 @@ impl Score {
         Self {
             parts: parts.collect(),
             song: project.song.clone(),
+            sounds: (0..64)
+                .map(|pad| {
+                    let sound = project.sound(pad)?;
+                    Some((sound.cut()?, Arc::clone(sound.sample.as_ref()?)))
+                })
+                .collect(),
         }
+    }
+
+    /// The recording a voice of `pad` plays, if it is still the one with this `id`.
+    pub fn sample(&self, pad: u8, id: u32) -> Option<&Sample> {
+        let (_, sample) = self.sounds.get(pad as usize)?.as_ref()?;
+        (sample.id == id).then_some(sample)
     }
 }
 

@@ -1,16 +1,16 @@
 //! The page for writing: the clip's notes on a grid, and under it the song as a row of sections.
 
 use super::edit::{note_area, x_of, Editor, GRID, ROW, VELOCITY};
-use super::header::{self, labelled, DARK};
+use super::header::{self, fitted, labelled, DARK};
 use super::motion::Motion;
-use super::panel::pad_color;
+use super::panel::{pad_color, pad_name};
 use super::pen::{Align, Area, Pen, ACCENT, DIM, FAINT, GREEN, INK, RED};
 use super::slide::Slide;
 use super::snap;
 use super::{Target, View};
 use crate::layout::Control;
 use crate::song::{Snap, BAR, MAX_SECTIONS};
-use crate::synth::kit::{self, KITS};
+use crate::synth::kit::KITS;
 use agg_gui::Color;
 
 const EDITOR: Area = Area::new(24.0, 182.0, 1392.0, 452.0);
@@ -222,7 +222,7 @@ fn draw_editor(
         } else {
             DIM.lerp(INK, glow)
         };
-        let name = kit::label(pad).0;
+        let name = fitted(&pad_name(&view.project, pad), 76.0, 10.5, false);
         pen.text(&name, row.x + 24.0, row.y + 14.5, 11.0, ink, Align::Left);
         pen.mono(
             &(i + 1).to_string(),

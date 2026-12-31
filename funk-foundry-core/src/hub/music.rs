@@ -264,6 +264,7 @@ impl State {
             }
         }
         self.send_all();
+        self.tell_missing();
     }
 
     pub fn set_bars(&mut self, bars: usize) {

@@ -2,14 +2,18 @@
 //! writes over a song or recording it was not asked to.
 
 use crate::files;
+use crate::sample::{self, PadSound, Sample};
 use crate::song::Project;
+use crate::wav::Writer;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub struct Library {
     songs: PathBuf,
     recordings: PathBuf,
+    sounds: PathBuf,
 }
 
 impl Library {
@@ -17,6 +21,7 @@ impl Library {
         Self {
             songs: folder.join("Songs"),
             recordings: folder.join("Recordings"),
+            sounds: folder.join("Sounds"),
         }
     }
 
@@ -29,6 +34,7 @@ impl Library {
         Self {
             songs: "/Songs".into(),
             recordings: files::OUTGOING.into(),
+            sounds: "/Sounds".into(),
         }
     }
 
@@ -46,7 +52,44 @@ impl Library {
         let mut project = Project::from_json(&text)?;
         // The file may have been renamed in the Finder.
         project.name = file_name(name);
+        self.fetch_sounds(&mut project);
         Ok(project)
+    }
+
+    /// Reads the song's own sounds. Those that cannot be read stay without a sample.
+    pub fn fetch_sounds(&self, project: &mut Project) {
+        for sound in &mut project.sounds {
+            // The song may come from anywhere, and must not name a file outside the folder.
+            sound.file = file_name(&sound.file);
+            let bytes = files::read(self.sounds.join(&sound.file)).ok();
+            let read = bytes.and_then(|b| sample::decode(&b).ok());
+            sound.sample = read.map(|(sample, _)| Arc::new(sample));
+            sound.tidy();
+        }
+    }
+
+    /// Takes a copy of a sound into the library, so that the song does not depend on where it came
+    /// from, and gives it to `pad`. Says too whether it had to be cut short.
+    pub fn import_sound(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        pad: u8,
+    ) -> Result<(PadSound, bool), String> {
+        let (sample, cut) = sample::decode(bytes)?;
+        let file = self.keep_sound(name, &sample).map_err(|e| e.to_string())?;
+        Ok((PadSound::new(pad, file, Arc::new(sample)), cut))
+    }
+
+    fn keep_sound(&self, name: &str, sample: &Sample) -> io::Result<String> {
+        files::create_dir_all(&self.sounds)?;
+        let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+        let path = free_file(&self.sounds, stem, "wav")?;
+        let mut writer = Writer::create(&path, sample.rate)?;
+        sample.frames.iter().try_for_each(|f| writer.push(*f))?;
+        writer.flush()?;
+        let file = path.file_name().unwrap_or_default();
+        Ok(file.to_string_lossy().into_owned())
     }
 
     /// Replaces the song's file in one step, so a crash leaves the old one or the new one.
@@ -175,6 +218,34 @@ mod tests {
         let mut songs = library.songs();
         songs.sort();
         assert_eq!(songs, ["B 2", "b"]);
+    }
+
+    #[test]
+    fn a_song_takes_its_sounds_along() {
+        let folder = TestFolder::new("sounds");
+        let library = Library::new(&folder.0);
+        let path = folder.0.join("clank.wav");
+        let mut writer = Writer::create(&path, 22_050).unwrap();
+        for _ in 0..2205 {
+            writer.push([0.5, -0.5]).unwrap();
+        }
+        writer.flush().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let (sound, cut) = library.import_sound("clank.wav", &bytes, 9).unwrap();
+        assert!(!cut);
+        assert_eq!(sound.file, "clank 1.wav");
+        let mut project = Project::new("A");
+        project.sounds.push(sound);
+        library.save(&project).unwrap();
+        let read = library.open("A").unwrap();
+        assert_eq!(read.sound(9).unwrap().sample.as_ref().unwrap().rate, 22_050);
+        assert!(read.missing_sounds().is_empty());
+        assert_eq!(read.sounds[0].end, project.sounds[0].end);
+
+        project.sounds[0].file = "../clank.wav".into();
+        library.save(&project).unwrap();
+        let read = library.open("A").unwrap();
+        assert_eq!(read.missing_sounds(), ["-clank.wav"], "outside the folder");
     }
 
     #[test]

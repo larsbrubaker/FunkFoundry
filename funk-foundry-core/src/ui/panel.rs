@@ -2,12 +2,12 @@
 //! display, bank buttons, knobs and transport down the right. Pad 1 is at the bottom left, and the
 //! knobs count up from the bottom.
 
-use super::header::labelled;
+use super::header::{fitted, labelled};
 use super::motion::Motion;
 use super::pen::{Align, Area, Pen, ACCENT, DIM, FAINT, GREEN, INK, RED};
-use super::{Target, View};
+use super::{Popup, Target, View};
 use crate::layout::Control;
-use crate::song::CLIPS;
+use crate::song::{Project, CLIPS};
 use crate::synth::kit::{self, Family};
 use agg_gui::Color;
 
@@ -47,9 +47,8 @@ pub fn transport(i: usize) -> Area {
 
 pub const LEARN: Area = Area::new(588.0, 728.0, 212.0, 40.0);
 pub const SKIP: Area = Area::new(588.0, 776.0, 212.0, 32.0);
-
-/// Where SKIP is while learning.
-pub const LAUNCH: Area = SKIP;
+pub const LAUNCH: Area = Area::new(588.0, 776.0, 103.0, 32.0);
+pub const SOUND: Area = Area::new(697.0, 776.0, 103.0, 32.0);
 
 pub fn color(family: Family, pad: usize) -> Color {
     match family {
@@ -64,6 +63,14 @@ pub fn color(family: Family, pad: usize) -> Color {
             .lerp(Color::from_rgb8(212, 92, 255), (pad % 16) as f32 / 15.0),
         Family::Keys => Color::from_rgb8(255, 105, 180)
             .lerp(Color::from_rgb8(90, 220, 255), (pad % 16) as f32 / 15.0),
+    }
+}
+
+/// What a pad plays: the name of its own sound, or the kit's.
+pub fn pad_name(project: &Project, pad: usize) -> String {
+    match project.sound(pad) {
+        Some(sound) if sound.sample.is_some() => sound.name().to_uppercase(),
+        _ => kit::label(pad).0,
     }
 }
 
@@ -177,15 +184,12 @@ pub fn draw(pen: &mut Pen, view: &View, motion: &Motion, hover: Option<Target>) 
         );
     }
     if !learning {
+        let hover_all = hover;
         let hover = hover == Some(Target::Launching);
-        labelled(
-            pen,
-            LAUNCH,
-            "PADS LAUNCH CLIPS",
-            view.launching,
-            hover,
-            GREEN,
-        );
+        labelled(pen, LAUNCH, "PADS LAUNCH", view.launching, hover, GREEN);
+        let on = view.popup == Some(Popup::Sound);
+        let hover = hover_all == Some(Target::PadSound);
+        labelled(pen, SOUND, "PAD SOUND", on, hover, ACCENT);
     }
     pen.text("MPD26", 800.0, 852.0, 22.0, FAINT, Align::Right);
     pen.text(
@@ -218,7 +222,12 @@ fn target_mark(pen: &mut Pen, view: &View, control: Control, area: Area) {
 fn draw_pad(pen: &mut Pen, view: &View, motion: &Motion, i: usize, hover: Option<Target>) {
     let index = view.bank * 16 + i;
     let state = view.pads[index];
-    let (mut name, family) = kit::label(index);
+    let family = kit::label(index).1;
+    let mut name = pad_name(&view.project, index);
+    let own = view
+        .project
+        .sound(index)
+        .is_some_and(|s| s.sample.is_some());
     let mut color = color(family, index);
     let mut glow = motion.glow[index].max(if state.down { 0.25 } else { 0.0 });
     if view.launching {
@@ -289,13 +298,18 @@ fn draw_pad(pen: &mut Pen, view: &View, motion: &Motion, i: usize, hover: Option
         Align::Left,
     );
     let middle = area.center().0;
-    let size = if view.launching {
-        // Clip names may be long.
+    let size = if view.launching || own {
+        // Names the user gave may be long.
         (150.0 / name.chars().count().max(1) as f64).clamp(9.5, 14.0)
     } else if index >= 32 {
         19.0
     } else {
         14.0
+    };
+    let name = if own {
+        fitted(&name, area.w - 12.0, size, false)
+    } else {
+        name
     };
     pen.text(
         &name,
@@ -553,7 +567,9 @@ fn draw_lcd(pen: &mut Pen, view: &View) {
                 12.0,
                 soft,
             );
-            line(&kit::label(pad).0, 60.0, 22.0, glow);
+            let name = pad_name(&view.project, pad);
+            let size = (250.0 / name.chars().count().max(1) as f64).clamp(9.0, 22.0);
+            line(&fitted(&name, 188.0, size, false), 60.0, size, glow);
             bar(pen, 82.0, "VEL", view.pads[pad].velocity);
             bar(pen, 100.0, "PRS", view.pads[pad].pressure);
         }

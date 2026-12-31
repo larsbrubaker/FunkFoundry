@@ -4,6 +4,7 @@
 //!
 //! - [`sound`] plays through an audio worklet;
 //! - [`unit`] hears the MPD26 over Web MIDI, which Chrome, Edge and Firefox have and Safari has not;
+//! - [`picker`] asks for sound files;
 //! - [`storage`] keeps the songs in the browser, and hands over exports as downloads.
 //!
 //! A browser gives a page neither sound nor MIDI before the user has touched it, so both start with
@@ -11,6 +12,7 @@
 
 #![cfg(target_arch = "wasm32")]
 
+mod picker;
 mod sound;
 mod storage;
 mod unit;
@@ -21,7 +23,7 @@ use agg_gui_web_shell::{
 };
 use funk_foundry_core::files::OUTGOING;
 use funk_foundry_core::library::free_file;
-use funk_foundry_core::ui::{FeedbackSlot, SaveAs};
+use funk_foundry_core::ui::{Dialogs, FeedbackSlot, SaveAs};
 use funk_foundry_core::{build_app, Hub, Library, Settings};
 use sound::Sound;
 use std::cell::RefCell;
@@ -131,9 +133,13 @@ pub async fn main() -> Result<(), JsValue> {
     hub.lock().audio = Err("click anywhere to start it".into());
     let feedback = FeedbackSlot::default();
     start_with_a_touch(&hub, &feedback)?;
+    let dialogs = Dialogs {
+        save_as: download(),
+        open_sound: picker::picker()?,
+    };
     let config = WebShellConfig::new(CANVAS).with_app_name("Funk Foundry");
     start(config, move |_init| {
-        let app = build_app(hub.clone(), feedback, library, download());
+        let app = build_app(hub.clone(), feedback, library, dialogs);
         let host = Host {
             hub,
             settings,

@@ -17,6 +17,28 @@ const LONGEST_NAME: usize = 40;
 /// sender goes without one, the user changed their mind.
 pub type SaveAs = Box<dyn Fn(&str, Format) -> Receiver<PathBuf>>;
 
+/// Asks for a sound file. The answer, its name and what is in it, comes later or not at all.
+pub type OpenSound = Box<dyn Fn() -> Receiver<Opened>>;
+pub type Opened = (String, Result<Vec<u8>, String>);
+
+/// The shell's ways to ask the user for files.
+pub struct Dialogs {
+    pub save_as: SaveAs,
+    pub open_sound: OpenSound,
+}
+
+/// Far more than the longest sound that is kept; reading a film would only hold up the app.
+const LARGEST_SOUND: u64 = 200_000_000;
+
+/// The bytes of a sound file.
+pub fn read_sound(path: &Path) -> Result<Vec<u8>, String> {
+    let size = std::fs::metadata(path).map_or(0, |m| m.len());
+    if size > LARGEST_SOUND {
+        return Err("it is too large".into());
+    }
+    files::read(path).map_err(|e| e.to_string())
+}
+
 /// An export waiting for its place.
 struct Asking {
     answer: Receiver<PathBuf>,
@@ -89,7 +111,9 @@ impl Export {
 pub struct Desk {
     hub: Hub,
     library: Library,
-    save_as: SaveAs,
+    dialogs: Dialogs,
+    /// The pad a sound is being chosen for.
+    opening: Option<(usize, Receiver<Opened>)>,
     asking: Option<Asking>,
     tape: Option<Tape>,
     export: Option<Export>,
@@ -99,11 +123,12 @@ pub struct Desk {
 }
 
 impl Desk {
-    pub fn new(hub: Hub, library: Library, save_as: SaveAs) -> Self {
+    pub fn new(hub: Hub, library: Library, dialogs: Dialogs) -> Self {
         Self {
             hub,
             library,
-            save_as,
+            dialogs,
+            opening: None,
             asking: None,
             tape: None,
             export: None,
@@ -220,6 +245,28 @@ impl Desk {
         }
     }
 
+    /// Asks for a sound for `pad`.
+    pub fn load_sound(&mut self, pad: usize) {
+        self.opening = Some((pad, (self.dialogs.open_sound)()));
+    }
+
+    /// Puts a sound file on a pad, and lets it be heard.
+    pub fn give_sound(&self, pad: usize, name: &str, bytes: Result<Vec<u8>, String>) {
+        let taken = bytes.and_then(|b| self.library.import_sound(name, &b, pad as u8));
+        match taken {
+            Ok((sound, cut)) => {
+                let mut state = self.hub.lock();
+                state.set_sound(pad, Some(sound));
+                state.audition(pad, 100);
+                state.silence(pad);
+                if cut {
+                    state.hint = Some(format!("Only the first 30 seconds of {name} were kept"));
+                }
+            }
+            Err(problem) => self.say(format!("{name} cannot be loaded: {problem}")),
+        }
+    }
+
     fn new_file(&self, kind: &str) -> Result<PathBuf, String> {
         let name = self.hub.lock().session.project.name.clone();
         self.library
@@ -286,7 +333,7 @@ impl Desk {
             What::Song => "mix",
             What::Clip(clip) => &project.clips[clip].name,
         };
-        let answer = (self.save_as)(&format!("{} {kind}", project.name), format);
+        let answer = (self.dialogs.save_as)(&format!("{} {kind}", project.name), format);
         self.asking = Some(Asking {
             answer,
             project,
@@ -321,6 +368,13 @@ impl Desk {
 
     /// Looks after work that ends by itself; called every frame.
     pub fn poll(&mut self, feedback: Option<&mut Feedback>) {
+        if let Some((pad, answer)) = self.opening.take() {
+            match answer.try_recv() {
+                Ok((name, bytes)) => self.give_sound(pad, &name, bytes),
+                Err(TryRecvError::Empty) => self.opening = Some((pad, answer)),
+                Err(TryRecvError::Disconnected) => {}
+            }
+        }
         if let Some(asked) = self.asking.take() {
             match asked.answer.try_recv() {
                 Ok(path) => self.export_to(asked, path),

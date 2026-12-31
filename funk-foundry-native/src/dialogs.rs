@@ -1,9 +1,9 @@
-//! Asks where an export goes, with the system's own dialog.
+//! Asks where an export goes and which sound to load, with the system's own dialogs.
 //!
-//! The dialog does not hold up the interface, so the music and its lights go on behind it.
+//! A dialog does not hold up the interface, so the music and its lights go on behind it.
 
 use funk_foundry_core::library::{free_file, Library};
-use funk_foundry_core::ui::SaveAs;
+use funk_foundry_core::ui::{read_sound, Dialogs, OpenSound, SaveAs};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 
@@ -26,7 +26,32 @@ fn remember(config: Option<&Path>, file: &Path) {
     }
 }
 
-pub fn dialog(library: Library, config: Option<PathBuf>) -> SaveAs {
+pub fn dialogs(library: Library, config: Option<PathBuf>) -> Dialogs {
+    Dialogs {
+        save_as: save_as(library, config),
+        open_sound: open_sound(),
+    }
+}
+
+fn open_sound() -> OpenSound {
+    Box::new(|| {
+        let (answer, answers) = channel();
+        let choosing = rfd::AsyncFileDialog::new()
+            .set_title("Load a sound")
+            .add_filter("Sounds", &["wav", "mp3", "WAV", "MP3"])
+            .pick_file();
+        std::thread::spawn(move || {
+            if let Some(file) = pollster::block_on(choosing) {
+                let _ = answer.send((file.file_name(), read_sound(file.path())));
+            }
+            drop(answer);
+            agg_gui::animation::signal_async_state_change();
+        });
+        answers
+    })
+}
+
+fn save_as(library: Library, config: Option<PathBuf>) -> SaveAs {
     Box::new(move |name, format| {
         let (answer, answers) = channel();
         let folder = last_folder(config.as_deref())

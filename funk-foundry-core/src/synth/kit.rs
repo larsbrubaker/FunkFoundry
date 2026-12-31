@@ -4,6 +4,8 @@
 //! Every drum is the same small instrument with other numbers ([`Drum`]): a tone that falls in
 //! pitch, filtered noise, and six clashing square waves for metal.
 
+use crate::sample::Cut;
+
 pub const KITS: [&str; 3] = ["DEEP 808", "STUDIO", "NEON"];
 
 /// The scale both tonal banks climb, in semitones.
@@ -85,6 +87,8 @@ pub struct Tone {
 pub enum Sound {
     Drum(Drum),
     Tone(Tone),
+    /// One of the user's own.
+    Sample(Cut),
 }
 
 /// What a pad is, for its label and colour.

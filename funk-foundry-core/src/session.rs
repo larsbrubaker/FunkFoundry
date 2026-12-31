@@ -1,5 +1,6 @@
 //! The song being worked on, what is selected in it, and the way back from every change.
 
+use crate::sample::PadSound;
 use crate::song::{Clip, Project, Section, CLIPS, MAX_SECTIONS, MAX_SECTION_BARS};
 use web_time::{Duration, Instant};
 
@@ -8,7 +9,7 @@ const UNDO_STEPS: usize = 200;
 const SETTLE: Duration = Duration::from_millis(600);
 
 /// What undo brings back. The name and tempo are not part of it.
-type Music = (Vec<Clip>, Vec<Section>);
+type Music = (Vec<Clip>, Vec<Section>, Vec<PadSound>);
 
 pub struct Session {
     pub project: Project,
@@ -65,11 +66,16 @@ impl Session {
     }
 
     fn music(&self) -> Music {
-        (self.project.clips.clone(), self.project.song.clone())
+        (
+            self.project.clips.clone(),
+            self.project.song.clone(),
+            self.project.sounds.clone(),
+        )
     }
 
-    fn put_back(&mut self, (clips, song): Music) {
+    fn put_back(&mut self, (clips, song, sounds): Music) {
         self.project.clips = clips;
+        self.project.sounds = sounds;
         self.project.song = song;
         self.section = self.section.min(self.project.song.len().saturating_sub(1));
         self.touch();

@@ -14,10 +14,10 @@
 //! - `FUNK_FOUNDRY_SCREENSHOT=out.png` draws 90 frames (or `FUNK_FOUNDRY_FRAMES`), saves the last, prints
 //!   how long painting took and exits.
 
+mod dialogs;
 mod output;
 mod ports;
 mod report;
-mod save_as;
 
 use agg_gui::{App, Key, Modifiers, Size};
 use agg_gui_shell::{run, Frame, ShellConfig, ShellControl, ShellError, ShellHost, WgpuGfxCtx};
@@ -105,8 +105,8 @@ fn main() -> Result<(), ShellError> {
     ports::listen(hub.clone());
     let output = Output::open(&hub, &feedback);
     run(config, move |_init| {
-        let save_as = save_as::dialog(library.clone(), folder);
-        let mut app = build_app(hub.clone(), feedback.clone(), library, save_as);
+        let dialogs = dialogs::dialogs(library.clone(), folder);
+        let mut app = build_app(hub.clone(), feedback.clone(), library, dialogs);
         // Keys go to the widget that has the focus, which it gets in the first layout.
         app.layout(Size::new(1440.0, 900.0));
         for key in std::env::var("FUNK_FOUNDRY_KEYS")

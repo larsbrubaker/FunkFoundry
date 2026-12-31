@@ -92,7 +92,7 @@ fn typed<'a>(view: &'a View, what: Naming, name: &'a str) -> (String, bool) {
 }
 
 /// The end of `text` that fits in `width`; `size` is the font's.
-fn fitted(text: &str, width: f64, size: f64, keep_end: bool) -> String {
+pub fn fitted(text: &str, width: f64, size: f64, keep_end: bool) -> String {
     let room = (width / (size * 0.58)) as usize;
     let count = text.chars().count();
     if count <= room {

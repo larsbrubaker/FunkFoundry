@@ -267,7 +267,11 @@ impl Engine {
             .seed
             .wrapping_mul(1_664_525)
             .wrapping_add(1_013_904_223);
-        let sound = kit::sound(kit, pad as usize);
+        let own = self.player.score.sounds.get(pad as usize);
+        let sound = match own {
+            Some(Some((cut, _))) => kit::Sound::Sample(*cut),
+            _ => kit::sound(kit, pad as usize),
+        };
         let length = 2f32.powf((self.faders[4] - 0.5) * 3.0);
         let new = Voice::start(
             pad,
@@ -287,7 +291,7 @@ impl Engine {
         self.voices
             .iter_mut()
             .filter(|v| v.pad == pad)
-            .for_each(Voice::release);
+            .for_each(Voice::give_way);
         let quietest = self
             .voices
             .iter_mut()
@@ -334,7 +338,9 @@ impl Engine {
         let mut mix = [[0.0f32; 2]; CHUNK];
         for voice in self.voices.iter_mut().filter(|v| v.active()) {
             let level = self.levels[voice.pad as usize / 16 % 4];
-            voice.render(&mut mix[..frames], level, self.tune);
+            let sample = voice.sample();
+            let sample = sample.and_then(|id| self.player.score.sample(voice.pad, id));
+            voice.render(&mut mix[..frames], level, self.tune, sample);
         }
         let master = self.levels[5];
         let taping = self.shared.taping.load(Relaxed);
