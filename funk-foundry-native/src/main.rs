@@ -4,6 +4,7 @@
 //! ([`output`]). The learned pad map and the last knob and fader positions are kept in the user's
 //! configuration folder; songs and recordings are in `Funk Foundry` in the user's music folder.
 //!
+//! `funk-foundry export "Song" file.mp3` saves a song (or `.wav`).
 //! `funk-foundry listen "Song"` (or a WAV file, and a PNG to draw to) reports on how it sounds, and
 //! `funk-foundry songs` lists the songs; see [`report`].
 //!

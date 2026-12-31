@@ -25,6 +25,11 @@ use voice::Voice;
 /// Frames between control updates and loop checks: a third of a millisecond.
 const CHUNK: usize = 16;
 const VOICES: usize = 40;
+/// How far a hard kick pushes each bank down, so that the two do not add up to mud: the bass most,
+/// the keys a little.
+const DUCK: [f32; 4] = [0.0, 0.0, 0.6, 0.25];
+/// Seconds until about a third of that is left.
+const DUCK_TIME: f32 = 0.11;
 
 pub enum Command {
     Strike {
@@ -152,6 +157,9 @@ pub struct Engine {
     /// Knobs turned by hand this time round, which the clip leaves alone.
     by_hand: [bool; 6],
     pass: u32,
+    /// How hard the last kick still pushes, and that without its sudden start.
+    kick: f32,
+    duck: f32,
     tune: f32,
     click: bool,
     click_phase: f32,
@@ -185,6 +193,8 @@ pub fn channel(sample_rate: f32) -> (Remote, Engine, Feedback) {
         knobs: Positions::START.knobs,
         by_hand: [false; 6],
         pass: 0,
+        kick: 0.0,
+        duck: 0.0,
         tune: 0.0,
         click: false,
         click_phase: 0.0,
@@ -288,6 +298,9 @@ impl Engine {
             Some(Some((cut, _))) => kit::Sound::Sample(*cut),
             _ => kit::sound(kit, pad as usize),
         };
+        if kit::is_kick(pad as usize) {
+            self.kick = self.kick.max(velocity as f32 / 127.0);
+        }
         let length = 2f32.powf((self.faders[4] - 0.5) * 3.0);
         let new = Voice::start(
             pad,
@@ -367,11 +380,15 @@ impl Engine {
             // Squared, which is closer to how loudness is heard than the bare position.
             *level += (fader * fader * 1.4 - *level) * 0.06;
         }
+        // In a millisecond or two, or it clicks.
+        self.duck += (self.kick - self.duck) * 0.25;
+        self.kick *= 1.0 - frames as f32 / (DUCK_TIME * self.rate);
         self.effects.update();
 
         let mut mix = [[0.0f32; 2]; CHUNK];
         for voice in self.voices.iter_mut().filter(|v| v.active()) {
-            let level = self.levels[voice.pad as usize / 16 % 4];
+            let bank = voice.pad as usize / 16 % 4;
+            let level = self.levels[bank] * (1.0 - DUCK[bank] * self.duck);
             let sample = voice.sample();
             let sample = sample.and_then(|id| self.player.score.sample(voice.pad, id));
             voice.render(&mut mix[..frames], level, self.tune, sample);

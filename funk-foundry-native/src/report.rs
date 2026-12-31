@@ -1,6 +1,7 @@
 //! The commands that answer in the terminal instead of opening the window.
 
 use funk_foundry_core::listen::{self, Heard};
+use funk_foundry_core::mixdown::{self, Format, What};
 use funk_foundry_core::song::Project;
 use funk_foundry_core::{demo, wav, Library};
 use std::path::Path;
@@ -15,6 +16,7 @@ pub fn run(library: &Library, words: Vec<String>) -> bool {
         }
         ["listen", what] => listen(library, what, None),
         ["listen", what, picture] => listen(library, what, Some(Path::new(picture))),
+        ["export", what, file] => export(library, what, Path::new(file)),
         _ => return false,
     };
     if let Err(problem) = done {
@@ -24,20 +26,39 @@ pub fn run(library: &Library, words: Vec<String>) -> bool {
     true
 }
 
-/// `what` is a WAV file, a song's file, its name, or "demo".
+/// `what` is a song's file, its name, or "demo".
+fn song(library: &Library, what: &str) -> Result<Project, String> {
+    if what == "demo" {
+        return Ok(demo::song());
+    }
+    if what.ends_with(".json") {
+        let text = std::fs::read_to_string(what).map_err(|e| format!("{what}: {e}"))?;
+        let mut project = Project::from_json(&text)?;
+        library.fetch_sounds(&mut project);
+        return Ok(project);
+    }
+    library.open(what).map_err(|e| format!("\"{what}\": {e}"))
+}
+
+/// Saves a song as a WAV or MP3 file, whichever the name ends with.
+fn export(library: &Library, what: &str, file: &Path) -> Result<(), String> {
+    let format = Format::ALL
+        .into_iter()
+        .find(|f| file.extension().is_some_and(|e| e == f.extension()))
+        .ok_or("the file's name must end with .wav or .mp3")?;
+    let seconds = mixdown::save(&song(library, what)?, What::Song, format, file)?;
+    println!("{}: {seconds:.1} s", file.display());
+    Ok(())
+}
+
+/// `what` is a WAV file or a [`song`].
 fn listen(library: &Library, what: &str, picture: Option<&Path>) -> Result<(), String> {
-    let read = || std::fs::read(what).map_err(|e| format!("{what}: {e}"));
     let heard: Heard = if what.ends_with(".wav") {
-        let (rate, frames) = wav::read(&read()?)?;
+        let bytes = std::fs::read(what).map_err(|e| format!("{what}: {e}"))?;
+        let (rate, frames) = wav::read(&bytes)?;
         listen::recording(what, &frames, rate)
-    } else if what.ends_with(".json") {
-        let text = String::from_utf8(read()?).map_err(|e| e.to_string())?;
-        listen::song(&Project::from_json(&text)?)?
-    } else if what == "demo" {
-        listen::song(&demo::song())?
     } else {
-        let project = library.open(what).map_err(|e| format!("\"{what}\": {e}"))?;
-        listen::song(&project)?
+        listen::song(&song(library, what)?)?
     };
     println!("{}", heard.report);
     if let Some(path) = picture {

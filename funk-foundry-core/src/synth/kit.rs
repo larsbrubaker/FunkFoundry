@@ -143,6 +143,13 @@ fn scale(root: u8, i: usize) -> u8 {
     root + 12 * (i / 5) as u8 + PENTATONIC[i % 5]
 }
 
+/// Whether the bass makes way for a pad.
+pub fn is_kick(pad: usize) -> bool {
+    DRUM_NAMES
+        .get(pad)
+        .is_some_and(|(_, family)| *family == Family::Kick)
+}
+
 pub fn label(pad: usize) -> (String, Family) {
     match pad {
         0..32 => (DRUM_NAMES[pad].0.into(), DRUM_NAMES[pad].1),

@@ -16,6 +16,7 @@
 pub mod demo;
 mod fft;
 pub mod files;
+pub mod finish;
 pub mod hub;
 pub mod layout;
 pub mod library;

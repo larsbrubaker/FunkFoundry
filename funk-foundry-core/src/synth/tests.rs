@@ -312,3 +312,28 @@ fn an_own_sound_taken_away_while_it_plays_stops() {
     assert!(after.iter().all(|s| s.is_finite()));
     assert_eq!(feedback.shared.voices.load(Relaxed), 0);
 }
+
+#[test]
+fn a_kick_pushes_the_bass_down_and_lets_it_come_back() {
+    let bass = |kick: bool| {
+        let (mut tx, mut engine, _feedback) = channel(RATE);
+        for knob in [3, 4] {
+            tx.push(Command::Knob(knob, 0.0)).unwrap();
+        }
+        // The kick itself is not to be heard.
+        tx.push(Command::Fader(0, 0.0)).unwrap();
+        seconds(&mut engine, 0.3);
+        let hit = |pad| Command::Strike { pad, velocity: 127 };
+        tx.push(hit(34)).unwrap();
+        seconds(&mut engine, 0.2);
+        if kick {
+            tx.push(hit(0)).unwrap();
+        }
+        let early = rms(&seconds(&mut engine, 0.06));
+        seconds(&mut engine, 0.44);
+        (early, rms(&seconds(&mut engine, 0.06)))
+    };
+    let (plain, ducked) = (bass(false), bass(true));
+    assert!(ducked.0 < plain.0 * 0.7, "{ducked:?} {plain:?}");
+    assert!(ducked.1 > plain.1 * 0.93, "{ducked:?} {plain:?}");
+}

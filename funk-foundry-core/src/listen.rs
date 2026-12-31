@@ -2,6 +2,7 @@
 //! picture. This is how an assistant gives feedback on a tune.
 
 use crate::fft::fft;
+use crate::finish::{self, Meter, SILENCE};
 use crate::midi::note_name;
 use crate::mixdown::{self, What};
 use crate::song::{Clip, Project, Snap, BAR, KNOBS, SNAPS, STEP};
@@ -18,7 +19,6 @@ const BANDS: [(&str, f32, f32); 6] = [
     ("presence", 2500.0, 6000.0),
     ("air", 6000.0, 16_000.0),
 ];
-const SILENCE: f32 = -99.0;
 
 type Frame = [f32; 2];
 
@@ -39,51 +39,11 @@ fn db(power: f32) -> f32 {
     (10.0 * power.max(1e-10).log10()).max(SILENCE)
 }
 
-/// The two filters of ITU-R BS.1770 that make a level match what is heard, at 48 kHz.
-fn weigh(samples: impl Iterator<Item = f32>) -> Vec<f32> {
-    const FILTERS: [([f64; 3], [f64; 2]); 2] = [
-        (
-            [1.53512485958697, -2.69169618940638, 1.19839281085285],
-            [-1.69065929318241, 0.73248077421585],
-        ),
-        ([1.0, -2.0, 1.0], [-1.99004745483398, 0.99007225036621]),
-    ];
-    let mut state = [[0.0f64; 2]; 2];
-    samples
-        .map(|s| {
-            let mut x = s as f64;
-            for ((b, a), z) in FILTERS.iter().zip(&mut state) {
-                let y = b[0] * x + z[0];
-                z[0] = b[1] * x - a[0] * y + z[1];
-                z[1] = b[2] * x - a[1] * y;
-                x = y;
-            }
-            x as f32
-        })
-        .collect()
-}
-
-/// Loudness over the parts that are not silence (BS.1770 with both its gates).
+/// Loudness over the parts that are not silence.
 fn loudness(frames: &[Frame], rate: u32) -> f32 {
-    let sides = [0, 1].map(|side| weigh(frames.iter().map(|f| f[side])));
-    let block = (rate as usize * 2 / 5).max(4);
-    let power = |from: usize| -> f32 {
-        let of = |s: &Vec<f32>| s[from..from + block].iter().map(|x| x * x).sum::<f32>();
-        sides.iter().map(of).sum::<f32>() / block as f32
-    };
-    let last = frames.len().saturating_sub(block);
-    let blocks: Vec<f32> = (0..=last)
-        .step_by(block / 4)
-        .filter(|from| from + block <= frames.len())
-        .map(power)
-        .collect();
-    let mean = |floor: f32| {
-        let loud: Vec<f32> = blocks.iter().copied().filter(|p| *p > floor).collect();
-        loud.iter().sum::<f32>() / loud.len().max(1) as f32
-    };
-    let lufs = |power: f32| (db(power) - 0.691).max(SILENCE);
-    let audible = mean(10f32.powf((-70.0 + 0.691) / 10.0));
-    lufs(mean(audible * 0.1))
+    let mut meter = Meter::new(rate);
+    meter.push(frames);
+    meter.loudness()
 }
 
 /// The power at each frequency of a window starting at `from`.
@@ -192,6 +152,11 @@ pub fn song(project: &Project) -> Result<Heard, String> {
         );
     }
     let _ = writeln!(out, "MIX  {}", describe(&whole));
+    let _ = writeln!(
+        out,
+        "An export is brought up to {:.0} LUFS at the most.\n",
+        finish::LOUDNESS
+    );
 
     out.push_str("BANKS, each alone\n");
     let mut alone = [SILENCE; 4];
