@@ -17,6 +17,7 @@
 mod output;
 mod ports;
 mod report;
+mod save_as;
 
 use agg_gui::{App, Key, Modifiers, Size};
 use agg_gui_shell::{run, Frame, ShellConfig, ShellControl, ShellError, ShellHost, WgpuGfxCtx};
@@ -158,7 +159,8 @@ fn main() -> Result<(), ShellError> {
     ports::listen(hub.clone());
     let output = Output::open(&hub, &feedback);
     run(config, move |_init| {
-        let mut app = build_app(hub.clone(), feedback.clone(), library.clone());
+        let save_as = save_as::dialog(library.clone(), folder.clone());
+        let mut app = build_app(hub.clone(), feedback.clone(), library.clone(), save_as);
         // Keys go to the widget that has the focus, which it gets in the first layout.
         app.layout(Size::new(1440.0, 900.0));
         for key in std::env::var("BEATWELL_KEYS").unwrap_or_default().chars() {

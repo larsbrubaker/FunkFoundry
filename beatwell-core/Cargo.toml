@@ -12,5 +12,7 @@ description = "Pad map, sound engine and interface of Beatwell."
 agg-gui = { workspace = true }
 # Wait-free single-producer single-consumer queues to and from the audio thread.
 rtrb = "0.3"
+# Writes MP3s. Rust only, MIT, no dependencies of its own.
+rump3 = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

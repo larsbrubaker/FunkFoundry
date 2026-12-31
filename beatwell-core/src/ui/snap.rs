@@ -2,7 +2,7 @@
 
 use super::header::labelled;
 use super::pen::{Align, Area, Pen, ACCENT, DIM, GREEN};
-use super::{arrange, stage, Page, Target, View};
+use super::{arrange, stage, Page, Popup, Target, View};
 use crate::song::{Snap, SNAPS};
 
 /// The first of [`SNAPS`] that is a triplet.
@@ -51,12 +51,12 @@ pub fn target(at: (f64, f64), page: Page) -> Target {
     } else if panel(page).contains(at) {
         Target::Nothing
     } else {
-        Target::CloseSnap
+        Target::ClosePopup
     }
 }
 
 pub fn draw(pen: &mut Pen, view: &View, hover: Option<Target>) {
-    if !view.choosing_snap {
+    if view.popup != Some(Popup::Snap) {
         return;
     }
     let page = view.page;

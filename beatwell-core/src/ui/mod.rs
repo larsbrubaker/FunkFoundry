@@ -11,6 +11,7 @@ mod arrange;
 mod copy;
 mod desk;
 mod edit;
+mod export;
 mod header;
 mod motion;
 mod panel;
@@ -23,6 +24,7 @@ mod tempo;
 use crate::hub::{Hub, PadState, State};
 use crate::layout::{Control, Learn, TRANSPORT};
 use crate::library::Library;
+use crate::mixdown::Format;
 use crate::session::Session;
 use crate::song::{Clip, Project, Snap, CLIPS};
 use crate::synth::Feedback;
@@ -31,6 +33,8 @@ use agg_gui::{
     App, Color, DrawCtx, Event, EventResult, Key, Modifiers, MouseButton, Point, Rect, Size,
     Visuals, Widget,
 };
+pub use desk::SaveAs;
+
 use copy::{remove_section, Copier, Focus};
 use desk::{Desk, Naming};
 use edit::Editor;
@@ -62,6 +66,13 @@ pub enum Page {
     Arrange,
 }
 
+/// A panel that is open over the page. The tempo's keeps its own state.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Popup {
+    Snap,
+    Export,
+}
+
 /// Anything the pointer can act on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {
@@ -79,7 +90,7 @@ pub enum Target {
     /// Opens the choice of grids.
     Quantize,
     Snap(Option<Snap>),
-    CloseSnap,
+    ClosePopup,
     Click,
     Undo,
     Clear,
@@ -93,7 +104,9 @@ pub enum Target {
     Demo,
     OpenSong(usize),
     Tape,
+    /// Opens the choice of files.
     Export,
+    ExportAs(Format),
     Clip(usize),
     /// Whether PLAY plays the song.
     SongMode(bool),
@@ -150,7 +163,7 @@ pub struct View {
     exporting: bool,
     unsaved: bool,
     snap: Option<Snap>,
-    choosing_snap: bool,
+    popup: Option<Popup>,
     click: bool,
     device: Option<String>,
     audio: Result<String, String>,
@@ -200,7 +213,7 @@ impl View {
             exporting: false,
             unsaved: state.session.unsaved(),
             snap: state.snap,
-            choosing_snap: false,
+            popup: None,
             click: state.click,
             device: state.device.clone(),
             audio: state.audio.clone(),
@@ -279,7 +292,7 @@ pub struct Studio {
     editor: Editor,
     desk: Desk,
     tempo: TempoPanel,
-    choosing_snap: bool,
+    popup: Option<Popup>,
     seen_hits: [u64; 64],
     last_pad: Option<usize>,
     slide: Slide,
@@ -292,12 +305,13 @@ pub struct Studio {
     drawn: Instant,
 }
 
-/// Builds the interface over `hub`, with songs and recordings in `library`.
-pub fn build_app(hub: Hub, feedback: FeedbackSlot, library: Library) -> App {
+/// Builds the interface over `hub`, with songs and recordings in `library`. `save_as` asks where
+/// an export goes.
+pub fn build_app(hub: Hub, feedback: FeedbackSlot, library: Library, save_as: SaveAs) -> App {
     agg_gui::set_visuals(Visuals::dark());
     agg_gui::focus::request_focus(FOCUS);
     let now = Instant::now();
-    let desk = Desk::new(hub.clone(), library);
+    let desk = Desk::new(hub.clone(), library, save_as);
     App::new(Box::new(Studio {
         bounds: Rect::default(),
         children: Vec::new(),
@@ -309,7 +323,7 @@ pub fn build_app(hub: Hub, feedback: FeedbackSlot, library: Library) -> App {
         editor: Editor::default(),
         desk,
         tempo: TempoPanel::default(),
-        choosing_snap: false,
+        popup: None,
         seen_hits: [0; 64],
         last_pad: None,
         slide: Slide::default(),
@@ -331,8 +345,10 @@ impl Studio {
         if self.tempo.open {
             return Some(tempo::target(at, self.page));
         }
-        if self.choosing_snap {
-            return Some(snap::target(at, self.page));
+        match self.popup {
+            Some(Popup::Snap) => return Some(snap::target(at, self.page)),
+            Some(Popup::Export) => return Some(export::target(at)),
+            None => {}
         }
         if let Some(target) = header::target(at, self.desk.songs.as_ref()) {
             return Some(target);
@@ -397,7 +413,13 @@ impl Studio {
                 }
             }
             Target::Tape => desk.toggle_tape(self.feedback.borrow_mut().as_mut()),
-            Target::Export => desk.export(),
+            Target::Export => {
+                self.popup = desk.can_export().then_some(Popup::Export);
+            }
+            Target::ExportAs(format) => {
+                self.popup = None;
+                desk.export(format);
+            }
             Target::Nothing => {}
             _ => return false,
         }
@@ -448,12 +470,12 @@ impl Studio {
             Target::Kit(i) => state.set_kit(i),
             Target::Tempo => value = state.session.project.bpm,
             Target::Swing => value = state.session.project.swing,
-            Target::Quantize => self.choosing_snap = true,
+            Target::Quantize => self.popup = Some(Popup::Snap),
             Target::Snap(snap) => {
                 state.set_snap(snap);
-                self.choosing_snap = false;
+                self.popup = None;
             }
-            Target::CloseSnap => self.choosing_snap = false,
+            Target::ClosePopup => self.popup = None,
             Target::Click => {
                 let on = !state.click;
                 state.set_click(on);
@@ -537,6 +559,7 @@ impl Studio {
             | Target::OpenSong(_)
             | Target::Tape
             | Target::Export
+            | Target::ExportAs(_)
             | Target::Nothing => {}
             Target::Learn => {
                 state.learn = if state.learn.is_some() {
@@ -657,7 +680,7 @@ impl Studio {
         if self.tempo.key(&mut state, key) {
             if self.tempo.open {
                 self.desk.songs = None;
-                self.choosing_snap = false;
+                self.popup = None;
             }
             return EventResult::Consumed;
         }
@@ -684,7 +707,7 @@ impl Studio {
             Key::ArrowUp if writing => self.editor.nudge(&mut state, 0.0, 1.0),
             Key::ArrowDown if writing => self.editor.nudge(&mut state, 0.0, -1.0),
             Key::Backspace => state.transport(TRANSPORT[0]),
-            Key::Escape if self.choosing_snap => self.choosing_snap = false,
+            Key::Escape if self.popup.is_some() => self.popup = None,
             Key::Escape if self.desk.songs.is_some() => self.desk.songs = None,
             Key::Escape if state.learn.is_some() => state.learn = None,
             Key::Char('b' | 'B') => state.bank = (state.bank + 1) % 4,
@@ -753,7 +776,7 @@ impl Studio {
         view.songs = self.desk.songs.clone();
         view.naming = self.desk.naming.clone();
         view.tempo = self.tempo.shown();
-        view.choosing_snap = self.choosing_snap;
+        view.popup = self.popup;
         view.taping = self.desk.taping();
         view.exporting = self.desk.exporting();
         view.time = (now - self.started).as_secs_f64();
@@ -849,6 +872,7 @@ impl Widget for Studio {
         header::draw_songs(&mut pen, &view, self.hover);
         tempo::draw(&mut pen, &view, self.hover);
         snap::draw(&mut pen, &view, self.hover);
+        export::draw(&mut pen, &view, self.hover);
         pen.finish();
 
         let settling = view.last_control.is_some_and(|(_, age)| age < FRESH);

@@ -17,6 +17,9 @@ struct Rig {
     engine: Engine,
     frame: Framebuffer,
     library: Library,
+    /// Where the save dialog says to go; None cancels it.
+    answer: Rc<RefCell<Option<std::path::PathBuf>>>,
+    asked: Rc<RefCell<Vec<(String, Format)>>>,
     _folder: TestFolder,
 }
 
@@ -29,7 +32,18 @@ impl Rig {
         let (commands, engine, feedback) = channel(48_000.0);
         hub.lock().attach(commands, "test".into());
         let feedback = Rc::new(RefCell::new(Some(feedback)));
-        let app = build_app(hub.clone(), Rc::clone(&feedback), library.clone());
+        let answer = Rc::new(RefCell::new(None));
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let (reply, log) = (Rc::clone(&answer), Rc::clone(&asked));
+        let save_as: SaveAs = Box::new(move |name, format| {
+            log.borrow_mut().push((name.to_string(), format));
+            let (sender, receiver) = std::sync::mpsc::channel();
+            if let Some(path) = reply.borrow().clone() {
+                sender.send(path).unwrap();
+            }
+            receiver
+        });
+        let app = build_app(hub.clone(), Rc::clone(&feedback), library.clone(), save_as);
         let mut rig = Self {
             hub,
             feedback,
@@ -37,6 +51,8 @@ impl Rig {
             engine,
             frame: Framebuffer::new(SIZE.0, SIZE.1),
             library,
+            answer,
+            asked,
             _folder: folder,
         };
         rig.draw();
@@ -343,25 +359,51 @@ fn a_song_is_named_saved_and_opened_again() {
     assert_eq!(rig.notes().len(), 1);
 }
 
+impl Rig {
+    fn wait_for(&mut self, hint: &str) {
+        for _ in 0..200 {
+            std::thread::sleep(Duration::from_millis(20));
+            self.draw();
+            if self.hint().starts_with(hint) {
+                return;
+            }
+        }
+        panic!("{hint}: {}", self.hint());
+    }
+}
+
 #[test]
 fn an_exported_clip_is_a_file_that_can_be_heard() {
     let mut rig = Rig::arranging();
     rig.click(header::EXPORT);
-    assert!(rig.hub.lock().hint.is_some(), "nothing to export");
+    assert!(rig.hint().starts_with("There is nothing"));
     rig.click_at(cell(0, 0));
     rig.click(header::EXPORT);
-    let path = rig.library.recording("Untitled", "Clip 1").unwrap();
-    for _ in 0..200 {
-        std::thread::sleep(Duration::from_millis(20));
-        rig.draw();
-        let hint = rig.hub.lock().hint.clone();
-        if hint.is_some_and(|h| h.starts_with("Saved")) {
-            break;
-        }
-    }
-    let first = path.with_file_name("Untitled Clip 1 1.wav");
-    let (_, sound) = crate::wav::read(&std::fs::read(first).unwrap()).unwrap();
+    rig.picture("export");
+    // Chosen, then cancelled in the dialog.
+    rig.click(export::choice(Format::Wav));
+    rig.draw();
+    assert_eq!(
+        rig.asked.borrow()[0],
+        ("Untitled Clip 1".into(), Format::Wav)
+    );
+
+    let folder = rig._folder.0.clone();
+    rig.answer.replace(Some(folder.join("mine.wav")));
+    rig.click(header::EXPORT);
+    rig.click(export::choice(Format::Wav));
+    rig.wait_for("Saved mine.wav");
+    let bytes = std::fs::read(folder.join("mine.wav")).unwrap();
+    let (_, sound) = crate::wav::read(&bytes).unwrap();
     assert!(sound.iter().any(|f| f[0].abs() > 0.1));
+
+    // The ending always tells what the file is.
+    rig.answer.replace(Some(folder.join("mine.v2")));
+    rig.click(header::EXPORT);
+    rig.click(export::choice(Format::Mp3));
+    rig.wait_for("Saved mine.v2.mp3");
+    let read = rump3::decode_all(&std::fs::read(folder.join("mine.v2.mp3")).unwrap()).unwrap();
+    assert_eq!(read.samples.len(), sound.len() * 2, "as long as the WAV");
 }
 
 #[test]

@@ -1,10 +1,11 @@
 //! Plays a song faster than real time, into a file or for [`listen`](crate::listen).
 
 use crate::hub::Positions;
+use crate::library::free_file;
 use crate::song::{Project, Section};
 use crate::synth::player::Score;
 use crate::synth::{channel, Command};
-use crate::wav::Writer;
+use crate::{mp3, wav};
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -80,25 +81,71 @@ pub fn play(
     Ok(())
 }
 
-/// Writes a new WAV file and returns its length in seconds.
-pub fn save(project: &Project, what: What, path: &Path) -> Result<f64, String> {
-    let mut writer = Writer::create(path, RATE).map_err(|e| e.to_string())?;
-    let done = play(project, what, [true; 4], |frames| {
-        frames
-            .iter()
-            .try_for_each(|f| writer.push(*f))
-            .map_err(|e| e.to_string())
-    })
-    .and_then(|()| writer.flush().map_err(|e| e.to_string()));
-    match done {
-        Ok(()) => Ok(writer.seconds()),
-        Err(problem) => {
-            // Made a moment ago by this very call.
-            drop(writer);
-            let _ = std::fs::remove_file(path);
-            Err(problem)
+/// The kinds of file a song can be saved as.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Format {
+    Wav,
+    Mp3,
+}
+
+impl Format {
+    pub const ALL: [Self; 2] = [Self::Wav, Self::Mp3];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Wav => "WAV audio",
+            Self::Mp3 => "MP3 audio",
         }
     }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Wav => "wav",
+            Self::Mp3 => "mp3",
+        }
+    }
+}
+
+fn write(project: &Project, what: What, format: Format, path: &Path) -> Result<f64, String> {
+    let text = |e: std::io::Error| e.to_string();
+    let mut frames = 0;
+    match format {
+        Format::Wav => {
+            let mut writer = wav::Writer::create(path, RATE).map_err(text)?;
+            play(project, what, [true; 4], |block| {
+                frames += block.len();
+                block.iter().try_for_each(|f| writer.push(*f)).map_err(text)
+            })?;
+            writer.flush().map_err(text)?;
+        }
+        Format::Mp3 => {
+            let mut writer = mp3::Writer::create(path, RATE).map_err(text)?;
+            play(project, what, [true; 4], |block| {
+                frames += block.len();
+                writer.push(block).map_err(text)
+            })?;
+            writer.finish().map_err(text)?;
+        }
+    }
+    Ok(frames as f64 / RATE as f64)
+}
+
+/// Saves `what` at `path` and returns its length in seconds. A file already there is replaced, but
+/// only once the new one is whole.
+pub fn save(project: &Project, what: What, format: Format, path: &Path) -> Result<f64, String> {
+    let folder = path.parent().unwrap_or(Path::new(""));
+    let draft = free_file(folder, ".Beatwell export", "part").map_err(|e| e.to_string())?;
+    let done = write(project, what, format, &draft).and_then(|seconds| {
+        match std::fs::rename(&draft, path) {
+            Ok(()) => Ok(seconds),
+            Err(e) => Err(e.to_string()),
+        }
+    });
+    if done.is_err() {
+        // Made a moment ago by this very call, if at all.
+        let _ = std::fs::remove_file(&draft);
+    }
+    done
 }
 
 #[cfg(test)]
@@ -158,12 +205,17 @@ mod tests {
     }
 
     #[test]
-    fn a_file_that_cannot_be_made_is_not_left_behind() {
+    fn a_file_is_replaced_only_by_a_whole_one() {
         let folder = TestFolder::new("mixdown");
-        let path = folder.0.join("a.wav");
-        assert!(save(&Project::new("Empty"), What::Song, &path).is_err());
-        assert!(!path.exists());
-        assert!(save(&project(), What::Song, &path).unwrap() > 8.0);
-        assert!(path.exists());
+        for format in Format::ALL {
+            let path = folder.0.join("a").with_extension(format.extension());
+            std::fs::write(&path, "old").unwrap();
+            assert!(save(&Project::new("Empty"), What::Song, format, &path).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), b"old");
+            assert!(save(&project(), What::Song, format, &path).unwrap() > 8.0);
+            assert!(std::fs::metadata(&path).unwrap().len() > 300_000);
+        }
+        let files = std::fs::read_dir(&folder.0).unwrap().count();
+        assert_eq!(files, 2, "no drafts are left");
     }
 }

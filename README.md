@@ -44,10 +44,11 @@ The knobs must send control changes, not increments (NRPN), which is one of thei
    Or **perform the song**: with PADS LAUNCH on, pads 1 to 8 start clips on the next bar and pads 9
    to 12 drop banks out and in. Press REC first and the time you leave each clip playing becomes the
    length of its section.
-4. **Take it with you.** EXPORT writes the song as a WAV file. REC AUDIO records what you hear while
+4. **Take it with you.** EXPORT saves the song as a WAV or a 320 kbps MP3, wherever you choose; it starts in
+   the folder you chose last. REC AUDIO records what you hear while
    you play, knob moves included, without the click.
 
-Songs save themselves in `Music/Beatwell/Songs`, audio goes to `Music/Beatwell/Recordings`, and
+Songs save themselves in `Music/Beatwell/Songs`, recorded audio goes to `Music/Beatwell/Recordings`, and
 neither ever replaces another file. Double-click a clip, or click the song's name, to rename it.
 SONGS also has a demo tune to take apart.
 

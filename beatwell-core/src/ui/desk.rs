@@ -3,14 +3,27 @@
 use crate::demo;
 use crate::hub::Hub;
 use crate::library::Library;
-use crate::mixdown::{self, What};
+use crate::mixdown::{self, Format, What};
 use crate::song::Project;
 use crate::synth::Feedback;
 use crate::tape::Tape;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
 
 const LONGEST_NAME: usize = 40;
+
+/// Asks for the file an export goes to, given a name to suggest. The answer comes later; if the
+/// sender goes without one, the user changed their mind.
+pub type SaveAs = Box<dyn Fn(&str, Format) -> Receiver<PathBuf>>;
+
+/// An export waiting for its place.
+struct Asking {
+    answer: Receiver<PathBuf>,
+    project: Project,
+    what: What,
+    format: Format,
+}
 
 /// What is being given a name.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -22,6 +35,8 @@ pub enum Naming {
 pub struct Desk {
     hub: Hub,
     library: Library,
+    save_as: SaveAs,
+    asking: Option<Asking>,
     tape: Option<Tape>,
     export: Option<JoinHandle<Result<(PathBuf, f64), String>>>,
     /// The saved songs, while their list is open, and how far it is scrolled.
@@ -30,10 +45,12 @@ pub struct Desk {
 }
 
 impl Desk {
-    pub fn new(hub: Hub, library: Library) -> Self {
+    pub fn new(hub: Hub, library: Library, save_as: SaveAs) -> Self {
         Self {
             hub,
             library,
+            save_as,
+            asking: None,
             tape: None,
             export: None,
             songs: None,
@@ -50,7 +67,7 @@ impl Desk {
     }
 
     pub fn exporting(&self) -> bool {
-        self.export.is_some()
+        self.asking.is_some() || self.export.is_some()
     }
 
     pub fn toggle_songs(&mut self) {
@@ -182,37 +199,82 @@ impl Desk {
         }
     }
 
-    /// Writes the song, or the shown clip while there is no song, on a thread of its own.
-    pub fn export(&mut self) {
-        if self.export.is_some() {
-            return;
-        }
-        let (project, clip) = {
-            let state = self.hub.lock();
-            (state.session.project.clone(), state.session.clip)
-        };
-        let (what, kind) = if !project.song.is_empty() {
-            (What::Song, "mix".to_string())
-        } else if project.clips[clip].notes.is_empty() {
-            self.say("There is nothing to export yet".into());
-            return;
+    /// What an export would be of: the song, or the shown clip while there is no song.
+    fn exportable(&self) -> Option<What> {
+        let state = self.hub.lock();
+        let (project, clip) = (&state.session.project, state.session.clip);
+        if !project.song.is_empty() {
+            Some(What::Song)
         } else {
-            (What::Clip(clip), project.clips[clip].name.clone())
-        };
-        match self.new_file(&kind) {
-            Ok(path) => {
-                self.export = Some(thread::spawn(move || {
-                    let seconds = mixdown::save(&project, what, &path);
-                    agg_gui::animation::signal_async_state_change();
-                    seconds.map(|seconds| (path, seconds))
-                }));
-            }
-            Err(problem) => self.say(format!("Export did not start: {problem}")),
+            (!project.clips[clip].notes.is_empty()).then_some(What::Clip(clip))
         }
+    }
+
+    /// Whether an export can start now; if there is nothing to export, says so.
+    pub fn can_export(&self) -> bool {
+        if self.exporting() {
+            return false;
+        }
+        let something = self.exportable().is_some();
+        if !something {
+            self.say("There is nothing to export yet".into());
+        }
+        something
+    }
+
+    /// Asks where to put the music as it is now.
+    pub fn export(&mut self, format: Format) {
+        let Some(what) = self.exportable() else {
+            return;
+        };
+        let project = self.hub.lock().session.project.clone();
+        let kind = match what {
+            What::Song => "mix",
+            What::Clip(clip) => &project.clips[clip].name,
+        };
+        let answer = (self.save_as)(&format!("{} {kind}", project.name), format);
+        self.asking = Some(Asking {
+            answer,
+            project,
+            what,
+            format,
+        });
+    }
+
+    /// Writes the file on a thread of its own, once it is known where.
+    fn export_to(&mut self, asked: Asking, mut path: PathBuf) {
+        let Asking {
+            project,
+            what,
+            format,
+            ..
+        } = asked;
+        let extension = path.extension().unwrap_or_default();
+        if !extension.eq_ignore_ascii_case(format.extension()) {
+            path.as_mut_os_string()
+                .push(format!(".{}", format.extension()));
+            if path.exists() {
+                // The dialog asked about another name.
+                self.say(format!("Export did not start: {} exists", path.display()));
+                return;
+            }
+        }
+        self.export = Some(thread::spawn(move || {
+            let seconds = mixdown::save(&project, what, format, &path);
+            agg_gui::animation::signal_async_state_change();
+            seconds.map(|seconds| (path, seconds))
+        }));
     }
 
     /// Looks after work that ends by itself; called every frame.
     pub fn poll(&mut self, feedback: Option<&mut Feedback>) {
+        if let Some(asked) = self.asking.take() {
+            match asked.answer.try_recv() {
+                Ok(path) => self.export_to(asked, path),
+                Err(TryRecvError::Empty) => self.asking = Some(asked),
+                Err(TryRecvError::Disconnected) => {}
+            }
+        }
         if self.export.as_ref().is_some_and(JoinHandle::is_finished) {
             let done = self.export.take().map(JoinHandle::join);
             match done {
@@ -229,12 +291,11 @@ impl Desk {
 
 fn saved(path: &Path, seconds: f64) -> String {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let folder = path.parent().and_then(Path::parent);
-    let folder = folder.and_then(Path::file_name).unwrap_or_default();
+    let folder = path.parent().and_then(Path::file_name);
     format!(
-        "Saved {} in {}/Recordings, {}:{:02}",
+        "Saved {} in {}, {}:{:02}",
         name,
-        folder.to_string_lossy(),
+        folder.unwrap_or_default().to_string_lossy(),
         seconds as u64 / 60,
         seconds as u64 % 60
     )

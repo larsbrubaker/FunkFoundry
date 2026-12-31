@@ -21,6 +21,7 @@ pub mod library;
 pub mod listen;
 pub mod midi;
 pub mod mixdown;
+pub mod mp3;
 pub mod session;
 pub mod song;
 pub mod synth;

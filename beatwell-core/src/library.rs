@@ -87,15 +87,25 @@ impl Library {
         Ok(name)
     }
 
-    /// A new file for audio: "Song mix 1.wav", then 2 and so on.
-    pub fn recording(&self, song: &str, kind: &str) -> io::Result<PathBuf> {
+    /// The folder for audio, made if need be.
+    pub fn recordings(&self) -> io::Result<PathBuf> {
         fs::create_dir_all(&self.recordings)?;
-        let (song, kind) = (file_name(song), file_name(kind));
-        (1..)
-            .map(|n| self.recordings.join(format!("{song} {kind} {n}.wav")))
-            .find(|path| !path.exists())
-            .ok_or_else(|| io::Error::other("no free file name"))
+        Ok(self.recordings.clone())
     }
+
+    /// A new WAV file for audio.
+    pub fn recording(&self, song: &str, kind: &str) -> io::Result<PathBuf> {
+        free_file(&self.recordings()?, &format!("{song} {kind}"), "wav")
+    }
+}
+
+/// A file that is not there yet: "Song mix 1.wav", then 2 and so on.
+pub fn free_file(folder: &Path, name: &str, extension: &str) -> io::Result<PathBuf> {
+    let name = file_name(name);
+    (1..)
+        .map(|n| folder.join(format!("{name} {n}.{extension}")))
+        .find(|path| !path.exists())
+        .ok_or_else(|| io::Error::other("no free file name"))
 }
 
 /// `name` as a file may be called on any system.
