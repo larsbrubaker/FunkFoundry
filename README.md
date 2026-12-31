@@ -12,7 +12,7 @@ Linux, where the pads answer sooner. The [Rust Apps Launcher](https://github.com
 installs it too, and keeps it up to date.
 
 - **Windows:** `funk-foundry-<version>-windows-x86_64-setup.exe` installs it; the `.zip` runs from any folder.
-- **macOS** (Apple Silicon and Intel): unzip `FunkFoundry-<version>-macos-universal.zip` and move the app
+- **macOS** (Apple Silicon and Intel): unzip `Funk.Foundry-<version>-macos-universal.zip` and move the app
   to Applications. It is not signed with an Apple Developer ID, so the first time open **System Settings ▸
   Privacy & Security** and click **Open Anyway**. Installed by the launcher, it needs none of this.
 - **Linux:** `funk-foundry-<version>-linux-x86_64.tar.gz`.

@@ -19,7 +19,7 @@ jobs:
   release:
     uses: larsbrubaker/NativeInstaller/.github/workflows/rust-app-release.yml@main
     with:
-      name: FunkFoundry
+      name: Funk Foundry
       id: funk-foundry
       package: funk-foundry-native
       bin: funk-foundry
