@@ -648,18 +648,29 @@ fn a_typed_tempo_counts_on_enter_and_strikes_no_pads() {
 #[test]
 fn tapping_sets_the_tempo_by_button_and_by_key() {
     let mut rig = Rig::new();
-    let beat = Duration::from_millis(400);
     rig.click(stage::TEMPO);
-    for _ in 0..4 {
+    // Sleeps and clicks take long on a busy machine, so the tempo is held against the clock.
+    let mut taps = Vec::new();
+    for i in 0..4 {
+        if i > 0 {
+            std::thread::sleep(Duration::from_millis(400));
+        }
+        let before = Instant::now();
         rig.click(tempo::tap(Page::Play));
-        std::thread::sleep(beat);
+        taps.push((before, Instant::now()));
     }
-    // Sleeps run long on a busy machine, never short.
-    assert!((100.0..=150.0).contains(&rig.bpm()), "{}", rig.bpm());
+    let bpm = |time: Duration, beats: f32| 60.0 * beats / time.as_secs_f32();
+    // A long wait between two starts a new count, from any of them on.
+    let counts = || taps[..3].iter().zip([3.0, 2.0, 1.0]);
+    let slow = counts().map(|(t, beats)| bpm(taps[3].1 - t.0, beats));
+    let fast = counts().map(|(t, beats)| bpm(taps[3].0 - t.1, beats));
+    let possible = slow.fold(f32::MAX, f32::min) - 1.0..=fast.fold(0.0, f32::max) + 1.0;
+    assert!(possible.contains(&rig.bpm()), "{} {possible:?}", rig.bpm());
     rig.picture("tempo-tapped");
     rig.key(Key::Escape);
 
     rig.hub.lock().set_bpm(60.0);
+    let start = Instant::now();
     // Held, so it is one tap however often it repeats.
     for _ in 0..3 {
         rig.key(Key::Char('t'));
@@ -668,7 +679,8 @@ fn tapping_sets_the_tempo_by_button_and_by_key() {
     assert_eq!(rig.bpm(), 60.0);
     rig.app.on_key_up(Key::Char('t'), Modifiers::default());
     rig.key(Key::Char('t'));
-    assert!(rig.bpm() > 90.0, "{}", rig.bpm());
+    let slowest = bpm(start.elapsed(), 1.0) - 1.0;
+    assert!(rig.bpm() >= slowest, "{} {slowest}", rig.bpm());
 }
 
 #[test]
@@ -833,4 +845,25 @@ fn what_was_played_without_rec_can_be_kept() {
     rig.key(Key::Enter);
     rig.click(panel::pad(1));
     assert!(!rig.hub.lock().can_keep());
+}
+
+#[test]
+fn a_recorded_knob_is_shown_and_forgotten_by_a_right_click() {
+    let mut rig = Rig::new();
+    rig.key(Key::Enter);
+    rig.click(panel::pad(0));
+    let turns = |rig: &Rig| rig.hub.lock().session.current().turns.len();
+    for i in 0..12 {
+        rig.engine.render(&mut vec![0.0; 24_000], 2);
+        rig.hub.lock().set_knob(0, 0.1 + i as f32 * 0.07);
+    }
+    assert_eq!(turns(&rig), 13);
+    rig.picture("knobs");
+    // With the unit there its own knobs are turned, and the picture can still be clicked.
+    rig.hub.lock().device = Some("MPD26".into());
+    let (x, y) = panel::knob(0).center();
+    let none = Modifiers::default();
+    rig.app.on_mouse_down(x, y, MouseButton::Right, none);
+    rig.app.on_mouse_up(x, y, MouseButton::Right, none);
+    assert_eq!(turns(&rig), 0);
 }

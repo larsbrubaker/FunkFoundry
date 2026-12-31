@@ -14,6 +14,7 @@ pub mod kit;
 pub mod player;
 pub mod voice;
 
+use crate::hub::Positions;
 use effects::Effects;
 use player::{Player, Score};
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -78,6 +79,7 @@ pub struct Shared {
     /// Counts the times a clip began.
     pub pass: AtomicU32,
     pub voices: AtomicU32,
+    knobs: [AtomicU32; 6],
     /// Set to have the output copied to [`Feedback::tape`].
     pub taping: AtomicBool,
     /// Frames the tape missed because its writer fell behind.
@@ -92,6 +94,10 @@ impl Shared {
     /// Beats played so far, which never goes back.
     pub fn clock(&self) -> f64 {
         f64::from_bits(self.clock.load(Relaxed))
+    }
+    /// Where a knob is, as heard: the clip may turn it.
+    pub fn knob(&self, i: usize) -> f32 {
+        f32::from_bits(self.knobs[i].load(Relaxed))
     }
     pub fn peak(&self) -> f32 {
         f32::from_bits(self.peak.load(Relaxed))
@@ -141,6 +147,11 @@ pub struct Engine {
     player: Player,
     faders: [f32; 6],
     levels: [f32; 6],
+    /// Where the hand left each knob.
+    knobs: [f32; 6],
+    /// Knobs turned by hand this time round, which the clip leaves alone.
+    by_hand: [bool; 6],
+    pass: u32,
     tune: f32,
     click: bool,
     click_phase: f32,
@@ -171,6 +182,9 @@ pub fn channel(sample_rate: f32) -> (Remote, Engine, Feedback) {
         player: Player::new(),
         faders: [0.8; 6],
         levels: [0.0; 6],
+        knobs: Positions::START.knobs,
+        by_hand: [false; 6],
+        pass: 0,
         tune: 0.0,
         click: false,
         click_phase: 0.0,
@@ -229,8 +243,10 @@ impl Engine {
                 held.for_each(|v| v.pressure = value);
             }
             Command::Fader(i, value) => self.faders[i as usize % 6] = value,
-            Command::Knob(5, value) => self.tune = ((value - 0.5) * 24.0).round(),
-            Command::Knob(i, value) => self.effects.set(i as usize, value),
+            Command::Knob(i, value) => {
+                self.knobs[i as usize % 6] = value;
+                self.by_hand[i as usize % 6] = true;
+            }
             Command::Snap(step) => self.player.snap = step,
             Command::Bpm(bpm) => {
                 self.player.bpm = bpm;
@@ -308,10 +324,28 @@ impl Engine {
             .for_each(Voice::release);
     }
 
+    /// Puts every knob where the clip or the hand has it.
+    fn turn_knobs(&mut self) {
+        if self.player.pass != self.pass {
+            self.pass = self.player.pass;
+            self.by_hand = [false; 6];
+        }
+        for i in 0..6 {
+            let recorded = self.player.knob(i).filter(|_| !self.by_hand[i]);
+            let value = recorded.unwrap_or(self.knobs[i]);
+            self.shared.knobs[i].store(value.to_bits(), Relaxed);
+            match i {
+                5 => self.tune = ((value - 0.5) * 24.0).round(),
+                _ => self.effects.set(i, value),
+            }
+        }
+    }
+
     fn chunk(&mut self, out: &mut [f32], channels: usize) {
         let frames = out.len() / channels;
         let beats = frames as f64 / self.rate as f64 * self.player.bpm as f64 / 60.0;
         let step = self.player.advance(beats);
+        self.turn_knobs();
         for span in step.spans.iter().flatten() {
             let part = &self.player.score.parts[span.part];
             let (kit, notes) = (part.kit, part.notes.len());

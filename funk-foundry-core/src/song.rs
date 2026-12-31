@@ -38,6 +38,19 @@ impl Note {
     }
 }
 
+pub const MAX_TURNS: usize = 4096;
+/// What each knob does, in order.
+pub const KNOBS: [&str; 6] = ["FILTER", "RESO", "DRIVE", "DELAY", "REVERB", "TUNE"];
+
+/// From `beat` on, a knob is at `value`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Turn {
+    pub beat: f64,
+    pub knob: u8,
+    /// 0 to 1.
+    pub value: f32,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Clip {
     pub name: String,
@@ -51,6 +64,9 @@ pub struct Clip {
     /// How long the clip was with the spare notes; 0 without any.
     #[serde(default, skip_serializing_if = "none")]
     pub spare_bars: usize,
+    /// Knobs turned while recording, in time order for each knob. Any past the end are not heard.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turns: Vec<Turn>,
 }
 
 fn none(bars: &usize) -> bool {
@@ -66,18 +82,44 @@ impl Clip {
             notes: Vec::new(),
             spare: Vec::new(),
             spare_bars: 0,
+            turns: Vec::new(),
         }
+    }
+
+    /// Notes that a knob is at `value` from `beat` on; `before` is where it was, if this is the
+    /// clip's first word on it.
+    pub fn turn(&mut self, knob: usize, beat: f64, value: f32, before: f32) {
+        let knob = knob as u8;
+        if beat > 0.0 && !self.turns.iter().any(|t| t.knob == knob) {
+            self.turns.push(Turn {
+                beat: 0.0,
+                knob,
+                value: before,
+            });
+        }
+        self.turns.retain(|t| t.knob != knob || t.beat != beat);
+        if self.turns.len() < MAX_TURNS {
+            self.turns.push(Turn { beat, knob, value });
+            self.turns.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+        }
+    }
+
+    /// Takes out a knob's turns after `from`, up to and with `to`.
+    pub fn forget_turns(&mut self, knob: usize, from: f64, to: f64) {
+        let there = |t: &Turn| t.knob as usize == knob && t.beat > from && t.beat <= to;
+        self.turns.retain(|t| !there(t));
     }
 
     /// Whether nothing would be lost by using it for something else.
     pub fn vacant(&self) -> bool {
-        self.notes.is_empty() && self.spare.is_empty()
+        self.notes.is_empty() && self.spare.is_empty() && self.turns.is_empty()
     }
 
     pub fn clear(&mut self) {
         self.notes.clear();
         self.spare.clear();
         self.spare_bars = 0;
+        self.turns.clear();
     }
 
     /// Makes the clip longer or shorter. What no longer fits is kept aside, and growing brings it
@@ -97,7 +139,8 @@ impl Clip {
         // Mere repeats need no keeping, and would bring an old beat back after a change to it.
         let mut again = self.clone();
         again.repeat(self.bars, whole);
-        let repeats = again.notes.len() == all.len()
+        let repeats = self.turns.iter().all(|t| t.beat < end)
+            && again.notes.len() == all.len()
             && all.iter().all(|n| again.notes.iter().any(|m| m.same(n)));
         if repeats {
             self.spare.clear();
@@ -108,6 +151,17 @@ impl Clip {
 
     /// Fills the bars up to `to` with the first `from` bars, over and over.
     fn repeat(&mut self, from: usize, to: usize) {
+        self.turns.retain(|t| t.beat < from as f64 * BAR);
+        let turns = self.turns.clone();
+        for start in (from..to).step_by(from) {
+            let later = turns.iter().map(|t| Turn {
+                beat: t.beat + start as f64 * BAR,
+                ..*t
+            });
+            self.turns
+                .extend(later.filter(|t| t.beat < to as f64 * BAR));
+        }
+        self.turns.truncate(MAX_TURNS);
         let original = self.notes.clone();
         for start in (from..to).step_by(from) {
             for note in &original {
@@ -211,6 +265,13 @@ impl Project {
             for notes in [&mut clip.notes, &mut clip.spare] {
                 notes.retain(|n| n.pad < 64 && n.beat >= 0.0);
                 notes.truncate(MAX_NOTES);
+            }
+            clip.turns
+                .retain(|t| (t.knob as usize) < KNOBS.len() && t.beat >= 0.0);
+            clip.turns.truncate(MAX_TURNS);
+            clip.turns.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+            for turn in &mut clip.turns {
+                turn.value = turn.value.clamp(0.0, 1.0);
             }
             for note in clip.notes.iter_mut().chain(&mut clip.spare) {
                 note.velocity = note.velocity.clamp(1, 127);

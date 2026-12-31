@@ -4,7 +4,7 @@
 //! allocated or freed here.
 
 use crate::sample::{Cut, Sample};
-use crate::song::{swung, Note, Project, Section, BAR, STEP};
+use crate::song::{swung, Clip, Note, Project, Section, BAR, STEP};
 use std::sync::Arc;
 
 /// How much further than half a step a hit may be snapped forward: swing stretches some steps.
@@ -15,6 +15,33 @@ pub struct Part {
     pub length: f64,
     /// With swing already in.
     pub notes: Vec<Note>,
+    /// Where each knob is from which beat on, for those that were recorded.
+    turns: [Vec<(f64, f32)>; 6],
+}
+
+impl Part {
+    fn new(clip: &Clip, swing: f32) -> Self {
+        let notes = clip.notes.iter().map(|n| Note {
+            beat: swung(n.beat, swing),
+            ..*n
+        });
+        let turns = |knob: usize| {
+            let own = clip.turns.iter().filter(|t| t.knob as usize == knob);
+            own.map(|t| (t.beat, t.value)).collect()
+        };
+        Self {
+            kit: clip.kit,
+            length: clip.length(),
+            notes: notes.collect(),
+            turns: std::array::from_fn(turns),
+        }
+    }
+
+    fn knob(&self, knob: usize, beat: f64) -> Option<f32> {
+        let turns = &self.turns[knob];
+        let next = turns.partition_point(|(from, _)| *from <= beat);
+        Some(turns.get(next.saturating_sub(1))?.1)
+    }
 }
 
 pub struct Score {
@@ -26,20 +53,9 @@ pub struct Score {
 
 impl Score {
     pub fn new(project: &Project) -> Self {
-        let parts = project.clips.iter().map(|clip| Part {
-            kit: clip.kit,
-            length: clip.length(),
-            notes: clip
-                .notes
-                .iter()
-                .map(|n| Note {
-                    beat: swung(n.beat, project.swing),
-                    ..*n
-                })
-                .collect(),
-        });
+        let parts = project.clips.iter();
         Self {
-            parts: parts.collect(),
+            parts: parts.map(|c| Part::new(c, project.swing)).collect(),
             song: project.song.clone(),
             sounds: (0..64)
                 .map(|pad| {
@@ -130,6 +146,12 @@ impl Player {
 
     pub fn kit(&self) -> usize {
         self.score.parts.get(self.clip).map_or(0, |p| p.kit)
+    }
+
+    /// Where the clip that is playing has a knob now, if that was recorded.
+    pub fn knob(&self, knob: usize) -> Option<f32> {
+        let part = self.score.parts.get(self.clip).filter(|_| self.playing)?;
+        part.knob(knob, self.at)
     }
 
     fn length(&self) -> f64 {

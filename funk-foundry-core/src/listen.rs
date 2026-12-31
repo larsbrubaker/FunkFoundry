@@ -4,7 +4,7 @@
 use crate::fft::fft;
 use crate::midi::note_name;
 use crate::mixdown::{self, What};
-use crate::song::{Clip, Project, Snap, BAR, SNAPS, STEP};
+use crate::song::{Clip, Project, Snap, BAR, KNOBS, SNAPS, STEP};
 use crate::synth::kit::{self, Sound, KITS};
 use std::fmt::Write;
 
@@ -239,6 +239,15 @@ pub fn song(project: &Project) -> Result<Heard, String> {
     out.push_str("\nCLIPS  one column a sixteenth, | a bar; o soft, x medium, X hard, - held\n");
     for clip in project.clips.iter().filter(|c| !c.notes.is_empty()) {
         write_clip(&mut out, project, clip);
+        for (i, name) in KNOBS.iter().enumerate() {
+            let turns = clip.turns.iter().filter(|t| t.knob as usize == i);
+            let values: Vec<f32> = turns.map(|t| t.value * 100.0).collect();
+            if !values.is_empty() {
+                let low = values.iter().copied().fold(f32::MAX, f32::min);
+                let high = values.iter().copied().fold(0.0, f32::max);
+                let _ = writeln!(out, "    {name} turned, {low:.0} to {high:.0}%");
+            }
+        }
     }
     out.push_str("\nWORTH A LOOK\n");
     let remarks = remarks(project, &whole, alone, &levels);

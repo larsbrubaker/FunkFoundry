@@ -5,6 +5,7 @@ use super::motion::{Motion, BANDS};
 use super::panel::pad_color;
 use super::pen::{Align, Area, Pen, ACCENT, DIM, FAINT, GREEN, INK, RED};
 use super::{snap, Target, View};
+use crate::song::{Clip, Turn, KNOBS};
 use crate::synth::kit::KITS;
 use agg_gui::Color;
 
@@ -186,6 +187,28 @@ fn draw_visualizer(pen: &mut Pen, view: &View, motion: &Motion) {
     }
 }
 
+/// The recorded knobs, each a line over the whole height.
+fn draw_turns(pen: &mut Pen, clip: &Clip) {
+    let at = |beat: f64, value: f32| {
+        let x = ROLL.x + ROLL.w * beat / clip.length();
+        (x, ROLL.y + (ROLL.h - 4.0) * (1.0 - value as f64) + 2.0)
+    };
+    for knob in 0..KNOBS.len() {
+        let own = |t: &&Turn| t.knob as usize == knob && t.beat < clip.length();
+        let mut line: Vec<(f64, f64)> = Vec::new();
+        for turn in clip.turns.iter().filter(own) {
+            // It stays where it is until the next turn.
+            line.extend(line.last().map(|(_, y)| (at(turn.beat, 0.0).0, *y)));
+            line.push(at(turn.beat, turn.value));
+        }
+        if let Some((_, y)) = line.last().copied() {
+            line.push((ROLL.x + ROLL.w, y));
+            let color = ACCENT.lerp(RED, knob as f32 / 5.0).with_alpha(0.6);
+            pen.lines(&line, false, 1.5, color);
+        }
+    }
+}
+
 fn draw_loop(pen: &mut Pen, view: &View, hover: Option<Target>) {
     pen.card(LOOP);
     let clip = view.shown_clip();
@@ -236,6 +259,7 @@ fn draw_loop(pen: &mut Pen, view: &View, hover: Option<Target>) {
             Color::from_rgba8(255, 255, 255, alpha),
         );
     }
+    draw_turns(pen, clip);
     let here = view.playing && view.playing_clip == view.clip;
     for note in &clip.notes {
         let pad = note.pad as usize;

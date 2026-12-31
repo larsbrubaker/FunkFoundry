@@ -7,7 +7,7 @@ use super::motion::Motion;
 use super::pen::{Align, Area, Pen, ACCENT, DIM, FAINT, GREEN, INK, RED};
 use super::{Popup, Target, View};
 use crate::layout::Control;
-use crate::song::{Project, CLIPS};
+use crate::song::{Project, CLIPS, KNOBS};
 use crate::synth::kit::{self, Family};
 use agg_gui::Color;
 
@@ -16,7 +16,6 @@ const LCD: Area = Area::new(588.0, 52.0, 212.0, 132.0);
 const PAD: f64 = 118.0;
 const PAD_STEP: f64 = 130.0;
 
-pub const KNOB_NAMES: [&str; 6] = ["FILTER", "RESO", "DRIVE", "DELAY", "REVERB", "TUNE"];
 pub const FADER_NAMES: [&str; 6] = ["DRUMS", "PERC", "BASS", "KEYS", "LENGTH", "MASTER"];
 
 /// Pad 0-15 of the shown bank.
@@ -461,6 +460,10 @@ fn draw_knob(pen: &mut Pen, view: &View, i: usize, hover: Option<Target>) {
     if fresh > 0.0 {
         pen.glow(center, 48.0, ACCENT.with_alpha(fresh * 0.4));
     }
+    if view.shown_clip().turns.iter().any(|t| t.knob as usize == i) {
+        // The shown clip turns it.
+        pen.disc((area.x + area.w - 12.0, area.y + 91.0), 3.5, RED);
+    }
     pen.disc(
         (center.0, center.1 + 2.0),
         28.0,
@@ -485,14 +488,7 @@ fn draw_knob(pen: &mut Pen, view: &View, i: usize, hover: Option<Target>) {
         3.5,
         if view.unsure_knobs[i] { FAINT } else { INK },
     );
-    pen.text(
-        KNOB_NAMES[i],
-        center.0,
-        area.y + 95.0,
-        11.0,
-        INK,
-        Align::Center,
-    );
+    pen.text(KNOBS[i], center.0, area.y + 95.0, 11.0, INK, Align::Center);
     let detail = if fresh > 0.0 {
         knob_text(i, value as f32)
     } else if view.unsure_knobs[i] {

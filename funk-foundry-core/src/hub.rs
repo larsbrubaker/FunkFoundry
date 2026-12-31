@@ -2,6 +2,7 @@
 //! [`Hub`]; its lock is never taken by the audio thread, which only reads the command queue.
 
 mod keep;
+mod knobs;
 mod launch;
 mod music;
 mod sounds;
@@ -103,6 +104,8 @@ pub struct State {
     held: Vec<Held>,
     /// The last hits that were not recorded.
     played: VecDeque<Played>,
+    /// The last recorded turn of each knob.
+    turns: [Option<knobs::Turn>; 6],
     /// The time round the loop that is being recorded; each is one step for undo.
     take: Option<u32>,
     layout_changed: bool,
@@ -197,7 +200,10 @@ impl State {
     }
 
     pub fn set_knob(&mut self, i: usize, value: f32) {
-        self.knobs[i] = value.clamp(0.0, 1.0);
+        let before = std::mem::replace(&mut self.knobs[i], value.clamp(0.0, 1.0));
+        if self.recording {
+            self.record_turn(i, before);
+        }
         self.remember_mix();
         self.last_control = Some((Control::Knob(i), Instant::now()));
         self.send(Command::Knob(i as u8, self.knobs[i]));
@@ -423,6 +429,7 @@ impl Hub {
             growing: None,
             held: Vec::new(),
             played: VecDeque::new(),
+            turns: [None; 6],
             take: None,
             layout_changed: false,
             positions_changed: false,

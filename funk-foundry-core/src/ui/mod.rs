@@ -27,7 +27,7 @@ use crate::layout::{Control, Learn, TRANSPORT};
 use crate::library::Library;
 use crate::mixdown::Format;
 use crate::session::Session;
-use crate::song::{Clip, Project, Snap, CLIPS};
+use crate::song::{Clip, Project, Snap, CLIPS, KNOBS};
 use crate::synth::Feedback;
 use agg_gui::event::current_click_count;
 use agg_gui::{
@@ -272,7 +272,7 @@ impl View {
             Control::Knob(i) => {
                 let value = self.knobs[i];
                 Some((
-                    format!("K{} {}", i + 1, panel::KNOB_NAMES[i]),
+                    format!("K{} {}", i + 1, KNOBS[i]),
                     panel::knob_text(i, value),
                     value,
                 ))
@@ -923,6 +923,7 @@ impl Studio {
                 view.playing_clip = feedback.shared.clip.load(Relaxed) as usize;
                 view.playing_section = feedback.shared.section.load(Relaxed) as usize;
                 view.playing_rounds = feedback.shared.rounds.load(Relaxed) as usize;
+                view.knobs = std::array::from_fn(|i| feedback.shared.knob(i));
             }
             view.voices = feedback.shared.voices.load(Relaxed);
             view.beat = feedback.shared.beat() as f32;
@@ -1058,6 +1059,12 @@ impl Widget for Studio {
                 ..
             } => {
                 let at = page(pos);
+                // Also when the unit, not its picture, is what turns the knob.
+                let knob = (0..6).find(|i| panel::knob(*i).contains(at));
+                if let (Some(i), Page::Play, None) = (knob, self.page, self.popup) {
+                    self.hub.lock().forget_knob(i);
+                    return EventResult::Consumed;
+                }
                 match self.target(at) {
                     Some(Target::Grid) if !self.editor.dragging() => {
                         self.editor.remove_at(&mut self.hub.lock(), at);

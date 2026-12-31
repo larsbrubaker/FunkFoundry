@@ -123,6 +123,7 @@ impl State {
             clip.bars = (((beat - 0.6) / BAR).ceil().max(1.0) as usize).min(MAX_BARS);
             let end = clip.length();
             clip.notes.retain(|n| n.beat < end);
+            clip.turns.retain(|t| t.beat < end);
             session.touch();
         });
     }
