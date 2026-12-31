@@ -4,7 +4,7 @@
 use crate::fft::fft;
 use crate::midi::note_name;
 use crate::mixdown::{self, What};
-use crate::song::{Clip, Project, BAR, STEP};
+use crate::song::{Clip, Project, Snap, BAR, SNAPS, STEP};
 use crate::synth::kit::{self, Sound, KITS};
 use std::fmt::Write;
 
@@ -275,6 +275,11 @@ fn write_clip(out: &mut String, clip: &Clip, bpm: f32) {
     let off: f64 = clip
         .notes
         .iter()
+        // Triplets and the like are meant, not loose.
+        .filter(|n| {
+            let on = |s: &Snap| (n.beat - s.round(n.beat)).abs() < 1e-4;
+            !SNAPS.iter().any(on)
+        })
         .map(|n| (n.beat - (n.beat / STEP).round() * STEP).abs())
         .sum::<f64>()
         / clip.notes.len() as f64;

@@ -42,6 +42,8 @@ pub enum Command {
     /// Filter, resonance, drive, delay, reverb, tune.
     Knob(u8, f32),
     Bpm(f32),
+    /// The step recorded hits are snapped to, in beats.
+    Snap(f64),
     Click(bool),
     /// The music to play from now on.
     Score(Box<Score>),
@@ -229,6 +231,7 @@ impl Engine {
             Command::Fader(i, value) => self.faders[i as usize % 6] = value,
             Command::Knob(5, value) => self.tune = ((value - 0.5) * 24.0).round(),
             Command::Knob(i, value) => self.effects.set(i as usize, value),
+            Command::Snap(step) => self.player.snap = step,
             Command::Bpm(bpm) => {
                 self.player.bpm = bpm;
                 self.effects.set_delay_seconds(60.0 / bpm * 0.75);

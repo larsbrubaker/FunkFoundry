@@ -8,7 +8,7 @@ use crate::layout::{Control, Layout, Learn, PADS, TRANSPORT};
 use crate::library::Library;
 use crate::midi::{self, Midi, Transport};
 use crate::session::Session;
-use crate::song::Project;
+use crate::song::{Project, Snap};
 use crate::synth::{Command, Remote, Shared};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -70,7 +70,8 @@ pub struct State {
     pub bank: usize,
     pub session: Session,
     pub recording: bool,
-    pub quantize: bool,
+    /// The grid that recorded and written notes go to, if any.
+    pub snap: Option<Snap>,
     pub click: bool,
     /// The name of the connected unit.
     pub device: Option<String>,
@@ -192,8 +193,14 @@ impl State {
         self.send(Command::Knob(i as u8, self.knobs[i]));
     }
 
-    pub fn set_quantize(&mut self, on: bool) {
-        self.quantize = on;
+    pub fn set_snap(&mut self, snap: Option<Snap>) {
+        self.snap = snap;
+        self.send(Command::Snap(self.grid().step()));
+    }
+
+    /// The grid drawn and stepped along, which is there with snapping off too.
+    pub fn grid(&self) -> Snap {
+        self.snap.unwrap_or(Snap::SIXTEENTH)
     }
 
     pub fn set_click(&mut self, on: bool) {
@@ -239,6 +246,7 @@ impl State {
         }
         self.send(Command::Bpm(self.session.project.bpm));
         self.send(Command::Click(self.click));
+        self.send(Command::Snap(self.grid().step()));
         self.send_score();
         self.send(Command::Select(self.session.clip as u8));
     }
@@ -381,7 +389,7 @@ impl Hub {
             bank: 0,
             session: Session::new(Project::new("Untitled")),
             recording: false,
-            quantize: true,
+            snap: Some(Snap::SIXTEENTH),
             click: false,
             device: None,
             audio: Err("starting".into()),

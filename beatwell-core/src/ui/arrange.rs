@@ -6,9 +6,10 @@ use super::motion::Motion;
 use super::panel::pad_color;
 use super::pen::{Align, Area, Pen, ACCENT, DIM, FAINT, GREEN, INK, RED};
 use super::slide::Slide;
+use super::snap;
 use super::{Target, View};
 use crate::layout::Control;
-use crate::song::{MAX_SECTIONS, STEP};
+use crate::song::{Snap, BAR, MAX_SECTIONS};
 use crate::synth::kit::{self, KITS};
 use agg_gui::Color;
 
@@ -167,8 +168,8 @@ fn draw_tools(pen: &mut Pen, view: &View, hover: Option<Target>) {
     labelled(
         pen,
         SNAP,
-        "SNAP 1/16",
-        view.quantize,
+        &snap::label(view.snap),
+        view.snap.is_some(),
         lit(Target::Quantize),
         GREEN,
     );
@@ -232,23 +233,28 @@ fn draw_editor(
             Align::Right,
         );
     }
-    let steps = clip.bars * 16;
-    for step in 0..=steps {
-        // Sixteenths would only be a haze in a long clip.
-        if step % 4 != 0 && clip.bars > 4 {
-            continue;
-        }
-        let x = x_of(step as f64 * STEP, clip);
-        let alpha = match step % 16 {
-            0 => 70,
-            4 | 8 | 12 => 30,
-            _ => 12,
-        };
+    let grid = view.snap.unwrap_or(Snap::SIXTEENTH);
+    let line = |pen: &mut Pen, beat: f64, alpha: u8| {
         let bottom = VELOCITY.y + VELOCITY.h;
-        let line = Area::new(x - 0.5, GRID.y, 1.0, bottom - GRID.y);
+        let line = Area::new(x_of(beat, clip) - 0.5, GRID.y, 1.0, bottom - GRID.y);
         pen.fill(line, 0.0, Color::from_rgba8(255, 255, 255, alpha));
-        if step % 16 == 0 && step < steps {
-            let bar = (step / 16 + 1).to_string();
+    };
+    // Lines nearer than this would only be a haze, in a long clip or on a fine grid.
+    let clear = |s: &Snap| GRID.w * s.step() / clip.length() > 12.0;
+    if let Some(shown) = [grid, Snap::SIXTEENTH].into_iter().find(clear) {
+        let steps = (0..).map(|i| shown.at(i));
+        for beat in steps.take_while(|b| *b < clip.length()) {
+            if beat.fract() != 0.0 {
+                line(pen, beat, 14);
+            }
+        }
+    }
+    for beat in 0..=clip.bars * 4 {
+        let bar_line = beat % 4 == 0;
+        line(pen, beat as f64, if bar_line { 70 } else { 30 });
+        if bar_line && beat < clip.bars * 4 {
+            let bar = (beat as f64 / BAR + 1.0).to_string();
+            let x = x_of(beat as f64, clip);
             pen.mono(&bar, x + 4.0, GRID.y - 7.0, 11.0, DIM, Align::Left);
         }
     }
@@ -260,7 +266,7 @@ fn draw_editor(
     for (i, note) in clip.notes.iter().enumerate() {
         let pad = note.pad as usize;
         let color = pad_color(pad);
-        let area = note_area(note, clip);
+        let area = note_area(note, clip, grid);
         if pad / 16 != view.bank {
             // Other banks show through, to write against.
             let faint = Area::new(area.x, area.y + ROW / 2.0 - 3.0, area.w.min(12.0), 3.0);

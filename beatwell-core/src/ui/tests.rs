@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::library::TestFolder;
-use crate::song::{Note, STEP};
+use crate::song::{Note, Snap, SNAPS, STEP};
 use crate::synth::{channel, Engine};
 use crate::Layout;
 use agg_gui::{Framebuffer, GfxCtx, Modifiers};
@@ -234,7 +234,11 @@ fn a_tone_is_stretched_by_its_end() {
     rig.draw();
     rig.drag(cell(0, 5), cell(3, 5), Modifiers::default());
     assert_eq!(rig.notes()[0].length, 4.0 * STEP);
-    let end = edit::note_area(&rig.notes()[0], rig.hub.lock().session.current());
+    let end = edit::note_area(
+        &rig.notes()[0],
+        rig.hub.lock().session.current(),
+        Snap::SIXTEENTH,
+    );
     let end = (end.x + end.w - 2.0, end.center().1);
     rig.drag(
         end,
@@ -536,4 +540,143 @@ fn a_shorter_clip_says_its_notes_are_only_hidden() {
     rig.picture("hidden");
     rig.hub.lock().set_bars(2);
     assert_eq!(rig.places(), [(0.0, 0), (5.0, 3)]);
+}
+
+impl Rig {
+    fn bpm(&self) -> f32 {
+        self.hub.lock().session.project.bpm
+    }
+}
+
+#[test]
+fn clicking_the_tempo_opens_its_panel_and_dragging_it_does_not() {
+    let mut rig = Rig::new();
+    let (x, y) = stage::TEMPO.center();
+    rig.drag((x, y), (x, y - 30.0), Modifiers::default());
+    assert_eq!(rig.bpm(), 106.0);
+    // Closed, so this is the pad under no panel.
+    rig.click(panel::pad(0));
+    assert_eq!(rig.hub.lock().pads[0].hits, 1);
+
+    rig.drag((x, y), (x, y - 2.0), Modifiers::default());
+    assert_eq!(rig.bpm(), 106.0, "a shaky click is still a click");
+    rig.click(tempo::step(Page::Play, true));
+    assert_eq!(rig.bpm(), 107.0);
+    rig.picture("tempo");
+    rig.click(panel::pad(0));
+    assert_eq!(rig.hub.lock().pads[0].hits, 1, "only closes the panel");
+    rig.click(panel::pad(0));
+    assert_eq!(rig.hub.lock().pads[0].hits, 2);
+}
+
+#[test]
+fn a_typed_tempo_counts_on_enter_and_strikes_no_pads() {
+    let mut rig = Rig::arranging();
+    rig.click(arrange::TEMPO);
+    for c in "132".chars() {
+        rig.key(Key::Char(c));
+    }
+    rig.picture("tempo-typed");
+    assert_eq!(rig.bpm(), 96.0);
+    rig.key(Key::Enter);
+    assert_eq!(rig.bpm(), 132.0);
+    assert!(rig.hub.lock().pads.iter().all(|p| p.hits == 0));
+    rig.click(arrange::TEMPO);
+    rig.key(Key::Char('7'));
+    rig.key(Key::Escape);
+    assert_eq!(rig.bpm(), 132.0);
+}
+
+#[test]
+fn tapping_sets_the_tempo_by_button_and_by_key() {
+    let mut rig = Rig::new();
+    let beat = Duration::from_millis(400);
+    rig.click(stage::TEMPO);
+    for _ in 0..4 {
+        rig.click(tempo::tap(Page::Play));
+        std::thread::sleep(beat);
+    }
+    // Sleeps run long on a busy machine, never short.
+    assert!((100.0..=150.0).contains(&rig.bpm()), "{}", rig.bpm());
+    rig.picture("tempo-tapped");
+    rig.key(Key::Escape);
+
+    rig.hub.lock().set_bpm(60.0);
+    // Held, so it is one tap however often it repeats.
+    for _ in 0..3 {
+        rig.key(Key::Char('t'));
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    assert_eq!(rig.bpm(), 60.0);
+    rig.app.on_key_up(Key::Char('t'), Modifiers::default());
+    rig.key(Key::Char('t'));
+    assert!(rig.bpm() > 90.0, "{}", rig.bpm());
+}
+
+#[test]
+fn snap_is_chosen_from_its_panel() {
+    let mut rig = Rig::new();
+    rig.click(stage::QUANTIZE);
+    rig.picture("snap");
+    rig.click(snap::choice(Page::Play, 5));
+    assert_eq!(rig.hub.lock().snap, Some(SNAPS[5]));
+    rig.click(stage::QUANTIZE);
+    rig.key(Key::Escape);
+    assert_eq!(rig.hub.lock().snap, Some(SNAPS[5]));
+    rig.click(stage::QUANTIZE);
+    rig.click(snap::off(Page::Play));
+    assert_eq!(rig.hub.lock().snap, None);
+    rig.click(panel::pad(0));
+    assert_eq!(rig.hub.lock().pads[0].hits, 1, "choosing closes it");
+}
+
+#[test]
+fn notes_are_written_and_moved_on_the_chosen_grid() {
+    let x = |beat: f64| edit::GRID.x + edit::GRID.w * beat / 8.0;
+    let y = cell(0, 0).1;
+    let mut rig = Rig::arranging();
+    let choose = |rig: &mut Rig, i| {
+        rig.click(arrange::SNAP);
+        rig.click(snap::choice(Page::Arrange, i));
+    };
+    // Neighbours on the finest grid are notes of their own.
+    choose(&mut rig, 3);
+    rig.click_at((x(0.06), y));
+    rig.click_at((x(0.19), y));
+    assert_eq!(rig.places(), [(0.0, 0), (0.125, 0)]);
+    choose(&mut rig, 5);
+    rig.click_at((x(1.4), y));
+    rig.click_at((x(1.7), y));
+    let third = 1.0 / 3.0;
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} {b}");
+    near(rig.places()[2].0, 1.0 + third);
+    near(rig.places()[3].0, 1.0 + 2.0 * third);
+    rig.key(Key::ArrowRight);
+    near(rig.places()[3].0, 2.0);
+    rig.click(arrange::SNAP);
+    rig.picture("snap-triplets");
+    rig.key(Key::Escape);
+    // Dragged past the end, it stops on the last step.
+    choose(&mut rig, 0);
+    rig.drag((x(2.05), y), (x(12.0), y), Modifiers::default());
+    near(rig.places()[3].0, 7.0);
+}
+
+#[test]
+fn a_coarse_grid_does_not_stretch_a_short_note_by_itself() {
+    let mut rig = Rig::arranging();
+    rig.hub.lock().bank = 2;
+    rig.click_at(cell(4, 0));
+    rig.hub.lock().set_snap(Some(SNAPS[0]));
+    let area = {
+        let state = rig.hub.lock();
+        edit::note_area(
+            &state.session.current().notes[0],
+            state.session.current(),
+            SNAPS[0],
+        )
+    };
+    let end = (area.x + area.w - 2.0, area.y + 5.0);
+    rig.drag(end, (end.0 + 2.0, end.1), Modifiers::default());
+    assert_eq!(rig.notes()[0].length, STEP);
 }

@@ -4,7 +4,7 @@ use super::header::{self, labelled};
 use super::motion::{Motion, BANDS};
 use super::panel::pad_color;
 use super::pen::{Align, Area, Pen, ACCENT, DIM, FAINT, GREEN, INK, RED};
-use super::{Target, View};
+use super::{snap, Target, View};
 use crate::synth::kit::KITS;
 use agg_gui::Color;
 
@@ -47,12 +47,12 @@ pub fn draw(pen: &mut Pen, view: &View, motion: &Motion, hover: Option<Target>) 
         INK,
         Align::Center,
     );
-    pen.text("BPM  drag", x, TEMPO.y + 36.0, 9.0, DIM, Align::Center);
+    pen.text("BPM  click", x, TEMPO.y + 36.0, 9.0, DIM, Align::Center);
     labelled(
         pen,
         QUANTIZE,
-        "SNAP 1/16",
-        view.quantize,
+        &snap::label(view.snap),
+        view.snap.is_some(),
         hover == Some(Target::Quantize),
         GREEN,
     );

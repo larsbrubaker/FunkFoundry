@@ -5,9 +5,8 @@
 
 use crate::song::{swung, Note, Project, Section, BAR, STEP};
 
-/// A loop note this soon after the same pad was hit by hand is that very hit, recorded and
-/// snapped forward to its step.
-const SAME_HIT: f64 = STEP * 0.76;
+/// How much further than half a step a hit may be snapped forward: swing stretches some steps.
+const SWUNG: f64 = 0.065;
 
 pub struct Part {
     pub kit: usize,
@@ -64,6 +63,8 @@ pub struct Step {
 pub struct Player {
     pub score: Box<Score>,
     pub bpm: f32,
+    /// The step recorded hits are snapped to, in beats.
+    pub snap: f64,
     pub playing: bool,
     pub recording: bool,
     pub song_mode: bool,
@@ -107,6 +108,7 @@ impl Player {
             clock: 0.0,
             pass: 0,
             hit: [f64::NEG_INFINITY; 64],
+            snap: STEP,
         }
     }
 
@@ -270,7 +272,8 @@ impl Player {
             return None;
         }
         let since = span.clock + note.beat - span.from - self.hit[pad];
-        (since > SAME_HIT).then_some(note)
+        // This soon after the pad was hit by hand, it is that very hit, recorded and snapped forward.
+        (since > self.snap / 2.0 + SWUNG).then_some(note)
     }
 }
 

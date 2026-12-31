@@ -235,9 +235,7 @@ pub fn draw_songs(pen: &mut Pen, view: &View, hover: Option<Target>) {
     let Some((names, scroll)) = &view.songs else {
         return;
     };
-    pen.fill(LIST.grow(8.0), 20.0, Color::from_rgba8(0, 0, 0, 130));
-    pen.fill(LIST, 14.0, Color::from_rgb8(27, 30, 44));
-    pen.outline(LIST, 14.0, 1.0, Color::from_rgba8(255, 255, 255, 50));
+    pen.popup(LIST);
     labelled(
         pen,
         NEW_SONG,

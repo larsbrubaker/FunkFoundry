@@ -5,6 +5,8 @@ use crate::hub::Positions;
 use crate::synth::kit::KITS;
 use serde::{Deserialize, Serialize};
 
+/// The slowest and fastest a song can be, in beats per minute.
+pub const TEMPO_RANGE: (f32, f32) = (50.0, 200.0);
 pub const CLIPS: usize = 8;
 /// A sixteenth note, in beats.
 pub const STEP: f64 = 0.25;
@@ -187,7 +189,7 @@ impl Project {
     /// Reads a saved song, with everything out of range brought back into it.
     pub fn from_json(json: &str) -> Result<Self, String> {
         let mut project: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
-        project.bpm = project.bpm.clamp(50.0, 200.0);
+        project.bpm = project.bpm.clamp(TEMPO_RANGE.0, TEMPO_RANGE.1);
         project.swing = project.swing.clamp(SWING.0, SWING.1);
         project.clips.truncate(CLIPS);
         for i in project.clips.len()..CLIPS {
@@ -247,17 +249,65 @@ pub fn swung(beat: f64, swing: f32) -> f64 {
     beat + if off_beat { delay(swing) } else { 0.0 }
 }
 
-/// The grid step whose sound is nearest `beat`. May be the one at the very end.
-pub fn nearest_step(beat: f64, swing: f32) -> f64 {
-    let below = (beat / STEP).floor() * STEP;
-    [below - STEP, below, below + STEP]
-        .into_iter()
-        .filter(|s| *s >= 0.0)
-        .min_by(|a, b| {
-            let far = |s: f64| (swung(s, swing) - beat).abs();
-            far(*a).total_cmp(&far(*b))
-        })
-        .unwrap_or(0.0)
+/// A grid for notes to go to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Snap {
+    pub name: &'static str,
+    /// Steps in a beat. Whole or a half more, so every beat or two the grid meets the beat exactly.
+    per_beat: f64,
+}
+
+/// The straight grids and then the triplets, each from coarse to fine.
+pub const SNAPS: [Snap; 7] = [
+    Snap::new("1/4", 1.0),
+    Snap::new("1/8", 2.0),
+    Snap::SIXTEENTH,
+    Snap::new("1/32", 8.0),
+    Snap::new("1/4T", 1.5),
+    Snap::new("1/8T", 3.0),
+    Snap::new("1/16T", 6.0),
+];
+
+impl Snap {
+    pub const SIXTEENTH: Self = Self::new("1/16", 4.0);
+
+    const fn new(name: &'static str, per_beat: f64) -> Self {
+        Self { name, per_beat }
+    }
+
+    /// The length of a step, in beats.
+    pub fn step(&self) -> f64 {
+        1.0 / self.per_beat
+    }
+
+    /// Where step `i` is.
+    pub fn at(&self, i: usize) -> f64 {
+        i as f64 / self.per_beat
+    }
+
+    /// The last step not after `beat`.
+    pub fn below(&self, beat: f64) -> f64 {
+        (beat * self.per_beat + 1e-6).floor() / self.per_beat
+    }
+
+    /// `beats` as a whole number of steps.
+    pub fn round(&self, beats: f64) -> f64 {
+        (beats * self.per_beat).round() / self.per_beat
+    }
+
+    /// The step whose sound is nearest `beat`. May be the one at the very end.
+    pub fn nearest(&self, beat: f64, swing: f32) -> f64 {
+        let below = (beat * self.per_beat).floor();
+        [below - 1.0, below, below + 1.0]
+            .into_iter()
+            .filter(|i| *i >= 0.0)
+            .map(|i| i / self.per_beat)
+            .min_by(|a, b| {
+                let far = |s: f64| (swung(s, swing) - beat).abs();
+                far(*a).total_cmp(&far(*b))
+            })
+            .unwrap_or(0.0)
+    }
 }
 
 #[cfg(test)]
@@ -307,10 +357,14 @@ mod tests {
 
     #[test]
     fn a_hit_goes_to_the_step_that_sounds_nearest() {
-        assert_eq!(nearest_step(0.17, 50.0), 0.25);
-        assert_eq!(nearest_step(0.15, 70.0), 0.0, "the off step is late");
-        assert_eq!(nearest_step(0.42, 70.0), 0.25);
-        assert_eq!(nearest_step(7.95, 50.0), 8.0);
+        assert_eq!(Snap::SIXTEENTH.nearest(0.17, 50.0), 0.25);
+        assert_eq!(
+            Snap::SIXTEENTH.nearest(0.15, 70.0),
+            0.0,
+            "the off step is late"
+        );
+        assert_eq!(Snap::SIXTEENTH.nearest(0.42, 70.0), 0.25);
+        assert_eq!(Snap::SIXTEENTH.nearest(7.95, 50.0), 8.0);
     }
 
     #[test]
@@ -324,5 +378,18 @@ mod tests {
         clip.put(note(1.0, 4));
         assert_eq!(clip.notes.len(), 2);
         assert_eq!(clip.notes[0].velocity, 50);
+    }
+
+    #[test]
+    fn every_grid_meets_the_bar_line_exactly() {
+        for snap in SNAPS {
+            let steps = (32.0 / snap.step()).round() as usize;
+            assert_eq!(snap.at(steps), 32.0, "{}", snap.name);
+            assert_eq!(snap.nearest(31.99, 50.0), 32.0, "{}", snap.name);
+            for i in 0..steps {
+                assert_eq!(snap.below(snap.at(i)), snap.at(i), "{}", snap.name);
+            }
+        }
+        assert_eq!(SNAPS[5].nearest(0.6, 60.0), 2.0 / 3.0);
     }
 }

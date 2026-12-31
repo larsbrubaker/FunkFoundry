@@ -246,6 +246,13 @@ impl<'a> Pen<'a> {
         self.outline(a, 14.0, 1.0, Color::from_rgba8(255, 255, 255, 18));
     }
 
+    /// A panel over the others, for as long as it is open.
+    pub fn popup(&mut self, a: Area) {
+        self.fill(a.grow(8.0), 20.0, Color::from_rgba8(0, 0, 0, 130));
+        self.fill(a, 14.0, Color::from_rgb8(27, 30, 44));
+        self.outline(a, 14.0, 1.0, Color::from_rgba8(255, 255, 255, 50));
+    }
+
     /// A push button; `lit` is its colour when on.
     pub fn button(&mut self, a: Area, on: bool, hover: bool, lit: Color) {
         let base = if hover { 58 } else { 44 };

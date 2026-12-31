@@ -16,13 +16,15 @@ mod motion;
 mod panel;
 mod pen;
 mod slide;
+mod snap;
 mod stage;
+mod tempo;
 
 use crate::hub::{Hub, PadState, State};
 use crate::layout::{Control, Learn, TRANSPORT};
 use crate::library::Library;
 use crate::session::Session;
-use crate::song::{Clip, Project, CLIPS};
+use crate::song::{Clip, Project, Snap, CLIPS};
 use crate::synth::Feedback;
 use agg_gui::event::current_click_count;
 use agg_gui::{
@@ -39,6 +41,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
+use tempo::TempoPanel;
 
 /// Where the interface looks for the engine's news. The shell puts a new one here when it has to
 /// reopen the audio device, which starts a new engine.
@@ -46,6 +49,8 @@ pub type FeedbackSlot = Rc<RefCell<Option<Feedback>>>;
 
 const FOCUS: agg_gui::focus::FocusId = 0xBEA7;
 const LOG_SHOWN: usize = 5;
+/// How far the pointer may stray in a click.
+const CLICK_SLOP: f64 = 3.0;
 /// Seconds a moved control stays lit.
 const FRESH: f32 = 1.4;
 /// The computer keys that stand in for pads 1 to 16, laid out as the pads are.
@@ -63,8 +68,18 @@ pub enum Target {
     Control(Control),
     Bank(usize),
     Kit(usize),
+    /// Dragged to change the tempo, clicked to open its panel.
     Tempo,
+    CloseTempo,
+    Tap,
+    /// One faster or slower.
+    TempoStep(bool),
+    /// Twice or half as fast.
+    TempoTimes(bool),
+    /// Opens the choice of grids.
     Quantize,
+    Snap(Option<Snap>),
+    CloseSnap,
     Click,
     Undo,
     Clear,
@@ -130,10 +145,12 @@ pub struct View {
     song_wanted: f32,
     songs: Option<(Vec<String>, usize)>,
     naming: Option<(Naming, String)>,
+    tempo: Option<tempo::Shown>,
     taping: bool,
     exporting: bool,
     unsaved: bool,
-    quantize: bool,
+    snap: Option<Snap>,
+    choosing_snap: bool,
     click: bool,
     device: Option<String>,
     audio: Result<String, String>,
@@ -178,10 +195,12 @@ impl View {
                 .map_or(0.0, |at| (1.0 - at.elapsed().as_secs_f32() / 4.0).max(0.0)),
             songs: None,
             naming: None,
+            tempo: None,
             taping: false,
             exporting: false,
             unsaved: state.session.unsaved(),
-            quantize: state.quantize,
+            snap: state.snap,
+            choosing_snap: false,
             click: state.click,
             device: state.device.clone(),
             audio: state.audio.clone(),
@@ -245,6 +264,8 @@ struct Drag {
     target: Target,
     from: f64,
     value: f32,
+    /// Whether it went far enough not to be a click.
+    moved: bool,
 }
 
 pub struct Studio {
@@ -257,6 +278,8 @@ pub struct Studio {
     page: Page,
     editor: Editor,
     desk: Desk,
+    tempo: TempoPanel,
+    choosing_snap: bool,
     seen_hits: [u64; 64],
     last_pad: Option<usize>,
     slide: Slide,
@@ -285,6 +308,8 @@ pub fn build_app(hub: Hub, feedback: FeedbackSlot, library: Library) -> App {
         page: Page::Play,
         editor: Editor::default(),
         desk,
+        tempo: TempoPanel::default(),
+        choosing_snap: false,
         seen_hits: [0; 64],
         last_pad: None,
         slide: Slide::default(),
@@ -303,6 +328,12 @@ impl Studio {
     }
 
     fn target(&self, at: (f64, f64)) -> Option<Target> {
+        if self.tempo.open {
+            return Some(tempo::target(at, self.page));
+        }
+        if self.choosing_snap {
+            return Some(snap::target(at, self.page));
+        }
         if let Some(target) = header::target(at, self.desk.songs.as_ref()) {
             return Some(target);
         }
@@ -390,6 +421,9 @@ impl Studio {
             return;
         }
         let mut state = self.hub.lock();
+        if self.tempo.press(&mut state, target, shift) {
+            return;
+        }
         if let (Target::Control(control), Some(learn)) = (target, &mut state.learn) {
             learn.aim(control);
             return;
@@ -414,10 +448,12 @@ impl Studio {
             Target::Kit(i) => state.set_kit(i),
             Target::Tempo => value = state.session.project.bpm,
             Target::Swing => value = state.session.project.swing,
-            Target::Quantize => {
-                let on = !state.quantize;
-                state.set_quantize(on);
+            Target::Quantize => self.choosing_snap = true,
+            Target::Snap(snap) => {
+                state.set_snap(snap);
+                self.choosing_snap = false;
             }
+            Target::CloseSnap => self.choosing_snap = false,
             Target::Click => {
                 let on = !state.click;
                 state.set_click(on);
@@ -488,8 +524,12 @@ impl Studio {
             Target::Mute(i, bank) => {
                 state.edit(|s| s.change_section(i, |x| x.mutes[bank] = !x.mutes[bank]));
             }
-            // Seen to by `press_desk`.
-            Target::Page(_)
+            // Seen to by `press_desk` and the tempo panel.
+            Target::CloseTempo
+            | Target::Tap
+            | Target::TempoStep(_)
+            | Target::TempoTimes(_)
+            | Target::Page(_)
             | Target::SongName
             | Target::Songs
             | Target::NewSong
@@ -512,6 +552,7 @@ impl Studio {
             target,
             from: at.1,
             value,
+            moved: false,
         });
     }
 
@@ -522,7 +563,7 @@ impl Studio {
         match drag.target {
             Target::Control(Control::Fader(i)) => state.set_fader(i, fader_value(y)),
             Target::Control(Control::Knob(i)) => state.set_knob(i, drag.value + up / 180.0),
-            Target::Tempo => state.set_bpm((drag.value + up / 3.0).round()),
+            Target::Tempo if drag.moved => state.set_bpm((drag.value + up / 3.0).round()),
             Target::Swing => state.set_swing((drag.value + up / 6.0).round()),
             Target::Grid | Target::Velocity => self.editor.drag_to(&mut state, at),
             Target::Section(_) => self.slide.drag(at),
@@ -538,6 +579,7 @@ impl Studio {
         match drag.target {
             Target::Control(Control::Pad(i)) => state.release(i),
             Target::Label(i) => (0..4).for_each(|bank| state.silence(bank * 16 + i)),
+            Target::Tempo if !drag.moved => self.tempo.show(),
             Target::Grid | Target::Velocity => self.editor.let_go(&mut state),
             Target::Section(_) => {
                 if let Some((from, to)) = self.slide.drop() {
@@ -612,6 +654,13 @@ impl Studio {
         }
         let writing = self.page == Page::Arrange;
         let mut state = self.hub.lock();
+        if self.tempo.key(&mut state, key) {
+            if self.tempo.open {
+                self.desk.songs = None;
+                self.choosing_snap = false;
+            }
+            return EventResult::Consumed;
+        }
         match key {
             Key::Tab => {
                 self.page = if writing { Page::Play } else { Page::Arrange };
@@ -635,6 +684,7 @@ impl Studio {
             Key::ArrowUp if writing => self.editor.nudge(&mut state, 0.0, 1.0),
             Key::ArrowDown if writing => self.editor.nudge(&mut state, 0.0, -1.0),
             Key::Backspace => state.transport(TRANSPORT[0]),
+            Key::Escape if self.choosing_snap => self.choosing_snap = false,
             Key::Escape if self.desk.songs.is_some() => self.desk.songs = None,
             Key::Escape if state.learn.is_some() => state.learn = None,
             Key::Char('b' | 'B') => state.bank = (state.bank + 1) % 4,
@@ -656,6 +706,7 @@ impl Studio {
     }
 
     fn key_up(&mut self, key: &Key) {
+        self.tempo.key_up(key);
         if let Key::Char(c) = key {
             let c = c.to_ascii_lowercase();
             if let Some(i) = self.keys.iter().position(|(held, _)| *held == c) {
@@ -701,6 +752,8 @@ impl Studio {
         view.page = self.page;
         view.songs = self.desk.songs.clone();
         view.naming = self.desk.naming.clone();
+        view.tempo = self.tempo.shown();
+        view.choosing_snap = self.choosing_snap;
         view.taping = self.desk.taping();
         view.exporting = self.desk.exporting();
         view.time = (now - self.started).as_secs_f64();
@@ -794,6 +847,8 @@ impl Widget for Studio {
             }
         }
         header::draw_songs(&mut pen, &view, self.hover);
+        tempo::draw(&mut pen, &view, self.hover);
+        snap::draw(&mut pen, &view, self.hover);
         pen.finish();
 
         let settling = view.last_control.is_some_and(|(_, age)| age < FRESH);
@@ -802,6 +857,7 @@ impl Widget for Studio {
         let busy = view.taping
             || view.exporting
             || view.naming.is_some()
+            || view.tempo.as_ref().is_some_and(tempo::Shown::moving)
             || view.song_wanted > 0.0
             || sliding;
         if sounding || settling || busy || view.learn.is_some() || self.motion.moving() {
@@ -817,7 +873,9 @@ impl Widget for Studio {
         match event {
             Event::MouseMove { pos } => {
                 let at = page(pos);
-                if let Some(drag) = self.drag {
+                if let Some(drag) = &mut self.drag {
+                    drag.moved |= (at.1 - drag.from).abs() > CLICK_SLOP;
+                    let drag = *drag;
                     self.drag_to(drag, at);
                     return EventResult::Consumed;
                 }
@@ -884,6 +942,7 @@ impl Widget for Studio {
             }
             // Keys let go in another window are never reported.
             Event::FocusLost => {
+                self.tempo.let_go();
                 let mut state = self.hub.lock();
                 self.keys.drain(..).for_each(|(_, pad)| state.release(pad));
                 EventResult::Consumed

@@ -57,6 +57,12 @@ A clip made shorter keeps the notes that no longer fit, and shows them again whe
 and writes out its notes, so an assistant that cannot hear can still give feedback. It takes WAV files
 too.
 
+**Snap:** click SNAP to choose the grid that recorded and written notes go to, from quarter notes to
+thirty-seconds and triplets, or OFF to keep your own timing. Notes already there stay put.
+
+**Tempo:** click the BPM to tap it, type it or halve and double it, or drag it up and down. T taps from
+anywhere, on either page.
+
 ## Controls
 
 | On the MPD26 | Does |
@@ -75,4 +81,4 @@ slot) gives every bank its own: A 36-51, B 52-67, C 68-83, D 84-99. Play the fil
 SysEx program while it is in Preset Mode, then use LEARN in each bank. The presets it replaced are there too.
 
 Without the unit: click the pads, or use `Z X C V`, `A S D F`, `Q W E R`, `1 2 3 4`. Space plays and
-stops, Enter records, Backspace undoes, B changes bank.
+stops, Enter records, Backspace undoes, B changes bank, T taps the tempo.

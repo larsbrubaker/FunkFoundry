@@ -3,7 +3,7 @@
 
 use super::pen::Area;
 use crate::hub::State;
-use crate::song::{Clip, Note, SHORTEST, STEP};
+use crate::song::{Clip, Note, Snap, SHORTEST, STEP};
 
 pub const GRID: Area = Area::new(150.0, 220.0, 1256.0, 336.0);
 pub const VELOCITY: Area = Area::new(150.0, 564.0, 1256.0, 62.0);
@@ -27,12 +27,18 @@ fn pad_at(y: f64, bank: usize) -> usize {
     bank * 16 + 15 - row
 }
 
-pub fn note_area(note: &Note, clip: &Clip) -> Area {
+/// Where a note is drawn. On a fine grid it leaves the next step free to be pressed.
+pub fn note_area(note: &Note, clip: &Clip, grid: Snap) -> Area {
     // A drum rings as long as it likes, so its length says nothing.
-    let length = if note.pad < 32 { STEP } else { note.length };
+    let length = if note.pad < 32 {
+        grid.step().min(STEP)
+    } else {
+        note.length
+    };
+    let narrowest = NARROWEST.min(GRID.w * grid.step() / clip.length() - 1.0);
     let x = x_of(note.beat, clip);
     let width = (x_of(note.beat + length, clip) - x - 1.0)
-        .max(NARROWEST)
+        .max(narrowest)
         .min(GRID.x + GRID.w - x);
     let row = 15 - note.pad as usize % 16;
     Area::new(x, GRID.y + row as f64 * ROW + 1.5, width, ROW - 3.0)
@@ -89,7 +95,7 @@ impl Editor {
         // The last one is drawn on top.
         (0..clip.notes.len()).rev().find(|i| {
             let note = &clip.notes[*i];
-            note.pad as usize / 16 == state.bank && note_area(note, clip).contains(at)
+            note.pad as usize / 16 == state.bank && note_area(note, clip, state.grid()).contains(at)
         })
     }
 
@@ -129,7 +135,8 @@ impl Editor {
                 self.selected = vec![i];
             }
             let clip = state.session.current();
-            let (note, area) = (clip.notes[i], note_area(&clip.notes[i], clip));
+            let note = clip.notes[i];
+            let area = note_area(&note, clip, state.grid());
             let at_end = note.pad >= 32 && area.w > EDGE * 2.0 && at.0 > area.x + area.w - EDGE;
             let gesture = if at_end {
                 Gesture::Stretch
@@ -147,13 +154,13 @@ impl Editor {
         }
         let clip = state.session.current();
         let mut beat = beat_at(at.0, clip).clamp(0.0, clip.length() - SHORTEST);
-        if state.quantize {
-            beat = (beat / STEP).floor() * STEP;
+        if let Some(snap) = state.snap {
+            beat = snap.below(beat);
         }
         let pad = pad_at(at.1, state.bank);
         let note = Note {
             beat,
-            length: STEP,
+            length: state.grid().step(),
             pad: pad as u8,
             velocity: 100,
         };
@@ -217,17 +224,17 @@ impl Editor {
         let clip = state.session.current();
         let whole = clip.length();
         let mut beats = beat_at(at.0, clip) - beat_at(drag.from.0, clip);
-        if state.quantize {
-            beats = (beats / STEP).round() * STEP;
+        if let Some(snap) = state.snap {
+            beats = snap.round(beats);
         }
         if matches!(drag.gesture, Gesture::Frame) {
-            let bank = state.bank;
+            let (bank, grid) = (state.bank, state.grid());
             let (from, to) = (drag.from, drag.to);
             let (left, right) = (from.0.min(to.0), from.0.max(to.0));
             let (top, bottom) = (from.1.min(to.1), from.1.max(to.1));
             self.selected = (0..clip.notes.len())
                 .filter(|i| {
-                    let a = note_area(&clip.notes[*i], clip);
+                    let a = note_area(&clip.notes[*i], clip, grid);
                     clip.notes[*i].pad as usize / 16 == bank
                         && a.x < right
                         && a.x + a.w > left
@@ -247,7 +254,9 @@ impl Editor {
         // Together, so notes at the border keep their distance from the rest.
         let (first, last) = edges(|n| n.beat);
         let (lowest, highest) = edges(|n| (n.pad % 16) as f64);
-        let along = beats.max(-first).min(whole - SHORTEST - last);
+        let room = whole - SHORTEST - last;
+        let room = state.snap.map_or(room, |snap| snap.below(room)).max(0.0);
+        let along = beats.max(-first).min(room);
         let up = ((drag.from.1 - at.1) / ROW).round();
         let up = up.max(-lowest).min(15.0 - highest) as i32;
         let harder = (drag.from.1 - at.1) / VELOCITY.h * 127.0;
@@ -255,7 +264,7 @@ impl Editor {
             let mut note = *old;
             match drag.gesture {
                 Gesture::Stretch => {
-                    let shortest = if state.quantize { STEP } else { SHORTEST };
+                    let shortest = state.snap.map_or(SHORTEST, |s| s.step().min(old.length));
                     let longest = (whole - old.beat).max(shortest);
                     note.length = (old.length + beats).clamp(shortest, longest);
                 }
@@ -404,7 +413,8 @@ impl Editor {
         }
         state.session.checkpoint();
         let clip = state.session.current();
-        let to = (GRID.w * steps * STEP / clip.length(), -pads * ROW);
+        let step = state.grid().step();
+        let to = (GRID.w * steps * step / clip.length(), -pads * ROW);
         self.begin(state, Gesture::Move, (0.0, 0.0));
         self.drag_to(state, to);
         self.let_go(state);

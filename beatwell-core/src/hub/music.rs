@@ -3,7 +3,7 @@
 use super::{Held, State};
 use crate::session::Session;
 use crate::song::{
-    nearest_step, Note, Project, Section, BAR, MAX_BARS, MAX_SECTIONS, SHORTEST, STEP, SWING,
+    Note, Project, Section, BAR, MAX_BARS, MAX_SECTIONS, SHORTEST, STEP, SWING, TEMPO_RANGE,
 };
 use crate::synth::player::Score;
 use crate::synth::{Command, Shared};
@@ -51,8 +51,8 @@ impl State {
             return false;
         } else if beat < 0.0 {
             beat = 0.0;
-        } else if self.quantize {
-            beat = nearest_step(beat, project.swing);
+        } else if let Some(snap) = self.snap {
+            beat = snap.nearest(beat, project.swing);
         }
         if beat >= project.clips[clip].length() {
             beat = 0.0;
@@ -287,7 +287,7 @@ impl State {
     }
 
     pub fn set_bpm(&mut self, bpm: f32) {
-        self.session.project.bpm = bpm.clamp(50.0, 200.0);
+        self.session.project.bpm = bpm.clamp(TEMPO_RANGE.0, TEMPO_RANGE.1);
         self.session.touch();
         self.send(Command::Bpm(self.session.project.bpm));
     }
@@ -321,7 +321,7 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::super::Hub;
-    use crate::song::{Note, STEP};
+    use crate::song::{Note, SNAPS, STEP};
     use crate::synth::{channel, Engine, Feedback};
     use crate::Layout;
 
@@ -523,5 +523,26 @@ mod tests {
         (rig.engine, rig.feedback) = (engine, feedback);
         rig.hub.lock().play();
         assert_eq!(rig.beats(1.0), [7]);
+    }
+
+    #[test]
+    fn hits_go_to_the_chosen_grid_and_are_not_doubled() {
+        // A quarter, an eighth triplet and none, each hit well before its step.
+        for (snap, early, step) in [
+            (Some(SNAPS[0]), 1.6, 2.0),
+            (Some(SNAPS[5]), 1.2, 4.0 / 3.0),
+            (None, 1.6, 1.6),
+        ] {
+            let mut rig = Rig::new();
+            rig.hub.lock().set_snap(snap);
+            rig.hub.lock().toggle_record();
+            rig.hit(0);
+            rig.beats(early);
+            rig.hit(7);
+            let beat = rig.notes()[1].1;
+            assert!((beat - step).abs() < 0.01, "{snap:?}: {beat}");
+            assert!(rig.beats(2.0).is_empty(), "{snap:?}");
+            assert_eq!(rig.beats(8.0), [0, 7], "{snap:?}");
+        }
     }
 }
