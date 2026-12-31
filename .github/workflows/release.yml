@@ -1,0 +1,36 @@
+# Release builds of Funk Foundry, through the rust-apps family's shared release workflow in
+# NativeInstaller: a Linux tar.gz, a Windows zip and setup exe, and a macOS universal zip.
+#
+# A tag `v*` (matching the workspace version) builds everything and publishes a GitHub Release.
+# A manual run (workflow_dispatch) only builds the packages and keeps them as workflow artifacts.
+#
+# The uninstall GUID identifies Funk Foundry's install on every PC: it must never change.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: larsbrubaker/NativeInstaller/.github/workflows/rust-app-release.yml@main
+    with:
+      name: FunkFoundry
+      id: funk-foundry
+      package: funk-foundry-native
+      bin: funk-foundry
+      linux-packages: libasound2-dev libgtk-3-dev
+      ico: assets/icon/funk-foundry.ico
+      png: assets/icon/funk-foundry-1024.png
+      uninstall-guid: "{F79F0FE9-9D50-41C4-AC93-6E6E3272E477}"
+      # With the bundled font's license, and the MPD26 preset that gives each bank its own notes.
+      files: >-
+        README.md
+        LICENSE
+        funk-foundry-core/assets/CascadiaCode-LICENSE-OFL.txt
+        mpd26/funk-foundry-preset-01.syx
+      macos-category: public.app-category.music

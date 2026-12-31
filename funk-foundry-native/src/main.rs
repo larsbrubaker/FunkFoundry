@@ -15,6 +15,10 @@
 //! - `FUNK_FOUNDRY_SCREENSHOT=out.png` draws 90 frames (or `FUNK_FOUNDRY_FRAMES`), saves the last, prints
 //!   how long painting took and exits.
 
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+#[cfg(windows)]
+mod console;
 mod dialogs;
 mod output;
 mod ports;
@@ -82,6 +86,11 @@ fn library() -> Library {
 }
 
 fn main() -> Result<(), ShellError> {
+    // The window needs no console; the commands print to it.
+    #[cfg(windows)]
+    if std::env::args().len() > 1 || std::env::var_os("FUNK_FOUNDRY_SCREENSHOT").is_some() {
+        console::attach_to_parent();
+    }
     let library = library();
     if report::run(&library, std::env::args().skip(1).collect()) {
         return Ok(());
@@ -94,6 +103,13 @@ fn main() -> Result<(), ShellError> {
     let mut config = ShellConfig::new("Funk Foundry")
         .with_logical_size(1440.0, 900.0)
         .with_min_logical_size(720.0, 450.0);
+    // The title bar and the task bar; macOS shows the bundle's icon instead.
+    let icon = include_bytes!("../../assets/icon/funk-foundry-128.png");
+    if let Ok(icon) = image::load_from_memory(icon) {
+        let icon = icon.into_rgba8();
+        let (width, height) = icon.dimensions();
+        config = config.with_icon_rgba(icon.into_raw(), width, height);
+    }
     let mut paints = None;
     if let Ok(path) = std::env::var("FUNK_FOUNDRY_SCREENSHOT") {
         let frames = std::env::var("FUNK_FOUNDRY_FRAMES")

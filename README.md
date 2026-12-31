@@ -7,11 +7,15 @@ A drum machine, synth and live display for the Akai MPD26, written in Rust on
 play a sound of your own instead.
 
 **[Play it in your browser](https://larsbrubaker.github.io/FunkFoundry/)**, with or without an MPD26.
-Or run it on your computer, where the pads answer sooner:
+Or [**download it**](https://github.com/larsbrubaker/FunkFoundry/releases/latest) for Windows, macOS or
+Linux, where the pads answer sooner. The [Rust Apps Launcher](https://github.com/larsbrubaker/Launcher)
+installs it too, and keeps it up to date.
 
-```bash
-cargo run --release
-```
+- **Windows:** `funk-foundry-<version>-windows-x86_64-setup.exe` installs it; the `.zip` runs from any folder.
+- **macOS** (Apple Silicon and Intel): unzip `FunkFoundry-<version>-macos-universal.zip` and move the app
+  to Applications. It is not signed with an Apple Developer ID, so the first time open **System Settings ▸
+  Privacy & Security** and click **Open Anyway**. Installed by the launcher, it needs none of this.
+- **Linux:** `funk-foundry-<version>-linux-x86_64.tar.gz`.
 
 Plug the MPD26 in before or after starting; Funk Foundry finds it either way. In a browser, allow MIDI
 when it asks; Chrome, Edge and Firefox have it, Safari does not. Songs made there stay in that browser,
@@ -109,7 +113,11 @@ switches ROLL. Right-click a pad to give it a sound.
 `funk-foundry-web` the browser's page. On Linux, install `libasound2-dev` and `libgtk-3-dev` first.
 
 ```bash
+cargo run --release
 cargo test --workspace
 wasm-pack build funk-foundry-web --target web --out-dir ../web/pkg --no-typescript --no-pack
 python3 -m http.server 5198 --directory web
 ```
+
+A `v<version>` tag matching `Cargo.toml` builds the downloads and publishes them
+(`.github/workflows/release.yml`). The icon comes from the launcher's `app_icons` example.
