@@ -88,16 +88,48 @@ impl State {
                 clock: s.clock(),
                 bpm,
             });
-        if self.played.len() == REMEMBERED {
-            self.played.pop_front();
-        }
-        self.played.push_back(Played {
+        self.remember(Played {
             pad,
             velocity,
             at: Instant::now(),
             held: None,
             along,
         });
+    }
+
+    pub(super) fn remember_roll(
+        &mut self,
+        pad: usize,
+        velocity: u8,
+        place: Option<(usize, f64, u32, f64)>,
+        length: f64,
+    ) {
+        let bpm = self.session.project.bpm;
+        let held = Duration::from_secs_f64(length * 60.0 / bpm as f64);
+        // So does the hit before it, which has just ended.
+        let last = self.played.iter_mut().rev().find(|p| p.pad == pad);
+        if let Some(played) = last {
+            played.held.get_or_insert(held);
+        }
+        self.remember(Played {
+            pad,
+            velocity,
+            at: Instant::now(),
+            held: Some(held),
+            along: place.map(|(clip, beat, _, clock)| Along {
+                clip,
+                beat,
+                clock,
+                bpm,
+            }),
+        });
+    }
+
+    fn remember(&mut self, played: Played) {
+        if self.played.len() == REMEMBERED {
+            self.played.pop_front();
+        }
+        self.played.push_back(played);
     }
 
     pub(super) fn remember_release(&mut self, pad: usize) {

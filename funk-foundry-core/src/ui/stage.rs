@@ -14,17 +14,18 @@ const STAGE: Area = Area::new(LEFT, 124.0, 568.0, 300.0);
 const LOOP: Area = Area::new(LEFT, 556.0, 568.0, 190.0);
 const MONITOR: Area = Area::new(LEFT, 758.0, 568.0, 118.0);
 /// Where the notes of the loop are drawn.
-const ROLL: Area = Area::new(LEFT + 62.0, 590.0, 492.0, 144.0);
+const LANES: Area = Area::new(LEFT + 62.0, 590.0, 492.0, 144.0);
 
 pub const TEMPO: Area = Area::new(1176.0, 434.0, 92.0, 42.0);
 pub const QUANTIZE: Area = Area::new(1276.0, 434.0, 66.0, 42.0);
 pub const CLICK: Area = Area::new(1350.0, 434.0, 66.0, 42.0);
+pub const ROLL: Area = Area::new(1110.0, 434.0, 60.0, 42.0);
 pub const KEEP: Area = Area::new(1130.0, 562.0, 154.0, 22.0);
 pub const UNDO: Area = Area::new(1290.0, 562.0, 58.0, 22.0);
 pub const CLEAR: Area = Area::new(1354.0, 562.0, 54.0, 22.0);
 
 pub fn kit(i: usize) -> Area {
-    Area::new(LEFT + i as f64 * 107.0, 434.0, 101.0, 42.0)
+    Area::new(LEFT + i as f64 * 87.0, 434.0, 82.0, 42.0)
 }
 
 pub fn draw(pen: &mut Pen, view: &View, motion: &Motion, hover: Option<Target>) {
@@ -66,6 +67,8 @@ pub fn draw(pen: &mut Pen, view: &View, motion: &Motion, hover: Option<Target>) 
         hover == Some(Target::Click),
         GREEN,
     );
+    let hover_roll = hover == Some(Target::Roll);
+    labelled(pen, ROLL, "ROLL", view.rolling, hover_roll, GREEN);
     header::draw_clips(pen, view, hover);
     draw_loop(pen, view, hover);
     draw_monitor(pen, view);
@@ -190,8 +193,8 @@ fn draw_visualizer(pen: &mut Pen, view: &View, motion: &Motion) {
 /// The recorded knobs, each a line over the whole height.
 fn draw_turns(pen: &mut Pen, clip: &Clip) {
     let at = |beat: f64, value: f32| {
-        let x = ROLL.x + ROLL.w * beat / clip.length();
-        (x, ROLL.y + (ROLL.h - 4.0) * (1.0 - value as f64) + 2.0)
+        let x = LANES.x + LANES.w * beat / clip.length();
+        (x, LANES.y + (LANES.h - 4.0) * (1.0 - value as f64) + 2.0)
     };
     for knob in 0..KNOBS.len() {
         let own = |t: &&Turn| t.knob as usize == knob && t.beat < clip.length();
@@ -202,7 +205,7 @@ fn draw_turns(pen: &mut Pen, clip: &Clip) {
             line.push(at(turn.beat, turn.value));
         }
         if let Some((_, y)) = line.last().copied() {
-            line.push((ROLL.x + ROLL.w, y));
+            line.push((LANES.x + LANES.w, y));
             let color = ACCENT.lerp(RED, knob as f32 / 5.0).with_alpha(0.6);
             pen.lines(&line, false, 1.5, color);
         }
@@ -236,9 +239,14 @@ fn draw_loop(pen: &mut Pen, view: &View, hover: Option<Target>) {
             Align::Center,
         );
     }
-    let lane = ROLL.h / 4.0;
+    let lane = LANES.h / 4.0;
     for i in 0..4 {
-        let area = Area::new(ROLL.x, ROLL.y + lane * i as f64 + 1.5, ROLL.w, lane - 3.0);
+        let area = Area::new(
+            LANES.x,
+            LANES.y + lane * i as f64 + 1.5,
+            LANES.w,
+            lane - 3.0,
+        );
         pen.fill(area, 4.0, Color::from_rgba8(255, 255, 255, 9));
         let name = ["DRUMS", "PERC", "BASS", "KEYS"][i];
         pen.text(
@@ -251,10 +259,10 @@ fn draw_loop(pen: &mut Pen, view: &View, hover: Option<Target>) {
         );
     }
     for beat in 0..=clip.bars * 4 {
-        let x = ROLL.x + ROLL.w * beat as f64 / length;
+        let x = LANES.x + LANES.w * beat as f64 / length;
         let alpha = if beat % 4 == 0 { 56 } else { 20 };
         pen.fill(
-            Area::new(x - 0.5, ROLL.y, 1.0, ROLL.h),
+            Area::new(x - 0.5, LANES.y, 1.0, LANES.h),
             0.0,
             Color::from_rgba8(255, 255, 255, alpha),
         );
@@ -263,10 +271,10 @@ fn draw_loop(pen: &mut Pen, view: &View, hover: Option<Target>) {
     let here = view.playing && view.playing_clip == view.clip;
     for note in &clip.notes {
         let pad = note.pad as usize;
-        let x = ROLL.x + ROLL.w * note.beat / length;
+        let x = LANES.x + LANES.w * note.beat / length;
         // Within its lane a note sits as high as its pad.
         let height = 1.0 - (pad % 16) as f64 / 15.0;
-        let y = ROLL.y + lane * (pad / 16) as f64 + 4.0 + height * (lane - 14.0);
+        let y = LANES.y + lane * (pad / 16) as f64 + 4.0 + height * (lane - 14.0);
         let since = (view.beat - note.beat as f32).rem_euclid(length as f32);
         let fresh = if here {
             (1.0 - since * 1.6).max(0.0)
@@ -289,15 +297,15 @@ fn draw_loop(pen: &mut Pen, view: &View, hover: Option<Target>) {
         );
     }
     if here && view.beat >= 0.0 {
-        let x = ROLL.x + ROLL.w * view.beat as f64 / length;
+        let x = LANES.x + LANES.w * view.beat as f64 / length;
         let color = if view.recording { RED } else { INK };
         pen.fill(
-            Area::new(x - 4.0, ROLL.y - 2.0, 8.0, ROLL.h + 4.0),
+            Area::new(x - 4.0, LANES.y - 2.0, 8.0, LANES.h + 4.0),
             4.0,
             color.with_alpha(0.15),
         );
         pen.fill(
-            Area::new(x - 1.0, ROLL.y - 2.0, 2.0, ROLL.h + 4.0),
+            Area::new(x - 1.0, LANES.y - 2.0, 2.0, LANES.h + 4.0),
             1.0,
             color,
         );

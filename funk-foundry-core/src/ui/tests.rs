@@ -867,3 +867,18 @@ fn a_recorded_knob_is_shown_and_forgotten_by_a_right_click() {
     rig.app.on_mouse_up(x, y, MouseButton::Right, none);
     assert_eq!(turns(&rig), 0);
 }
+
+#[test]
+fn rolls_and_looseness_have_their_controls() {
+    let mut rig = Rig::new();
+    rig.click(stage::ROLL);
+    assert!(rig.hub.lock().rolling);
+    rig.picture("roll");
+    rig.key(Key::Char('n'));
+    assert!(!rig.hub.lock().rolling);
+    let mut rig = Rig::arranging();
+    let (x, y) = arrange::LOOSE.center();
+    rig.drag((x, y), (x, y - 80.0), Modifiers::default());
+    assert_eq!(rig.hub.lock().session.project.loose, 40.0);
+    rig.picture("loose");
+}

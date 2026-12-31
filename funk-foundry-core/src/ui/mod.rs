@@ -125,6 +125,8 @@ pub enum Target {
     /// Whether PLAY plays the song.
     SongMode(bool),
     Swing,
+    Loose,
+    Roll,
     Bars(usize),
     CopyClip,
     /// A row's name, 0 to 15.
@@ -182,6 +184,7 @@ pub struct View {
     /// The pad whose sound is being worked on.
     sound_pad: usize,
     click: bool,
+    rolling: bool,
     device: Option<String>,
     audio: Result<String, String>,
     learn: Option<(Control, String)>,
@@ -234,6 +237,7 @@ impl View {
             can_keep: state.can_keep(),
             sound_pad: 0,
             click: state.click,
+            rolling: state.rolling,
             device: state.device.clone(),
             audio: state.audio.clone(),
             learn: state.learn.as_ref().map(|l| (l.target, l.prompt())),
@@ -416,6 +420,7 @@ impl Studio {
             .or_else(|| one(stage::QUANTIZE, Target::Quantize))
             .or_else(|| one(stage::CLICK, Target::Click))
             .or_else(|| one(stage::KEEP, Target::Keep))
+            .or_else(|| one(stage::ROLL, Target::Roll))
             .or_else(|| one(stage::UNDO, Target::Undo))
             .or_else(|| one(stage::CLEAR, Target::Clear))
             .or_else(|| one(panel::LAUNCH, Target::Launching).filter(|_| !learning))
@@ -567,6 +572,11 @@ impl Studio {
             Target::Kit(i) => state.set_kit(i),
             Target::Tempo => value = state.session.project.bpm,
             Target::Swing => value = state.session.project.swing,
+            Target::Loose => value = state.session.project.loose,
+            Target::Roll => {
+                let on = !state.rolling;
+                state.set_rolling(on);
+            }
             Target::Quantize => self.popup = Some(Popup::Snap),
             Target::Snap(snap) => {
                 state.set_snap(snap);
@@ -694,6 +704,7 @@ impl Studio {
             Target::Control(Control::Knob(i)) => state.set_knob(i, drag.value + up / 180.0),
             Target::Tempo if drag.moved => state.set_bpm((drag.value + up / 3.0).round()),
             Target::Swing => state.set_swing((drag.value + up / 6.0).round()),
+            Target::Loose => state.set_loose((drag.value + up / 2.0).round()),
             Target::Grid | Target::Velocity => self.editor.drag_to(&mut state, at),
             Target::Section(_) => self.slide.drag(at),
             Target::Trim => sound::trim(&mut state, sound_pad, self.trim_end, at.0),
@@ -833,6 +844,10 @@ impl Studio {
             Key::Escape if self.popup.is_some() => self.popup = None,
             Key::Escape if self.desk.songs.is_some() => self.desk.songs = None,
             Key::Escape if state.learn.is_some() => state.learn = None,
+            Key::Char('n' | 'N') => {
+                let on = !state.rolling;
+                state.set_rolling(on);
+            }
             Key::Char('b' | 'B') => state.bank = (state.bank + 1) % 4,
             Key::Char(c) => {
                 let c = c.to_ascii_lowercase();
@@ -890,7 +905,8 @@ impl Studio {
         self.drawn = now;
         self.desk.poll(self.feedback.borrow_mut().as_mut());
         let mut view = {
-            let state = self.hub.lock();
+            let mut state = self.hub.lock();
+            state.collect_rolls();
             self.editor.follow(&state);
             self.slide.follow(state.session.project.song.len());
             View::copy(&state)

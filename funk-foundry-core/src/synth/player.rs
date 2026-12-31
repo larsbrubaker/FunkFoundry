@@ -3,6 +3,7 @@
 //! The score is made from the project on another thread and handed over whole, so nothing is
 //! allocated or freed here.
 
+use super::kit::is_kick;
 use crate::sample::{Cut, Sample};
 use crate::song::{swung, Clip, Note, Project, Section, BAR, STEP};
 use std::sync::Arc;
@@ -19,11 +20,48 @@ pub struct Part {
     turns: [Vec<(f64, f32)>; 6],
 }
 
+/// How much louder or softer full looseness makes a note, at most.
+const LOOSE_VELOCITY: f32 = 18.0;
+
+/// Two numbers from -1 to 1, most often near 0, that are always the same for a note, so that the
+/// song sounds the same each time and in an export.
+fn chance(note: &Note, seed: u32) -> (f32, f32) {
+    let mut state = seed
+        .wrapping_mul(0x9E37_79B9)
+        .wrapping_add((note.beat * 960.0).round() as u32)
+        .wrapping_mul(0x85EB_CA6B)
+        .wrapping_add(note.pad as u32 + 1);
+    let mut next = || {
+        state ^= state >> 15;
+        state = state.wrapping_mul(0x2C1B_3C6D);
+        state ^= state >> 12;
+        state = state.wrapping_mul(0x297A_2D39);
+        state ^= state >> 15;
+        (state >> 8) as f32 / (1u32 << 24) as f32
+    };
+    let mut both = || next() + next() - 1.0;
+    (both(), both())
+}
+
 impl Part {
-    fn new(clip: &Clip, swing: f32) -> Self {
-        let notes = clip.notes.iter().map(|n| Note {
-            beat: swung(n.beat, swing),
-            ..*n
+    fn new(clip: &Clip, project: &Project, seed: u32) -> Self {
+        let (loose, reach) = (project.loose / 100.0, project.loose_beats());
+        let notes = clip.notes.iter().map(|n| {
+            let beat = swung(n.beat, project.swing);
+            if loose <= 0.0 {
+                return Note { beat, ..*n };
+            }
+            let (time, force) = chance(n, seed);
+            // The kick holds everything together, so it strays least.
+            let share = if is_kick(n.pad as usize) { 0.35 } else { 1.0 };
+            let moved = beat + time as f64 * reach * share;
+            let velocity = n.velocity as f32 + force * loose * LOOSE_VELOCITY;
+            Note {
+                // Within the clip, or it would never be heard.
+                beat: moved.clamp(0.0, clip.length() - 1e-3),
+                velocity: velocity.round().clamp(1.0, 127.0) as u8,
+                ..*n
+            }
         });
         let turns = |knob: usize| {
             let own = clip.turns.iter().filter(|t| t.knob as usize == knob);
@@ -47,6 +85,9 @@ impl Part {
 pub struct Score {
     pub parts: Vec<Part>,
     pub song: Vec<Section>,
+    pub swing: f32,
+    /// How far looseness may move a note, in beats.
+    loose: f64,
     /// The user's own sounds by pad: which part to play, of what.
     pub sounds: Vec<Option<(Cut, Arc<Sample>)>>,
 }
@@ -55,8 +96,13 @@ impl Score {
     pub fn new(project: &Project) -> Self {
         let parts = project.clips.iter();
         Self {
-            parts: parts.map(|c| Part::new(c, project.swing)).collect(),
+            parts: parts
+                .enumerate()
+                .map(|(i, c)| Part::new(c, project, i as u32))
+                .collect(),
             song: project.song.clone(),
+            swing: project.swing,
+            loose: project.loose_beats(),
             sounds: (0..64)
                 .map(|pad| {
                     let sound = project.sound(pad)?;
@@ -311,7 +357,7 @@ impl Player {
         }
         let since = span.clock + note.beat - span.from - self.hit[pad];
         // This soon after the pad was hit by hand, it is that very hit, recorded and snapped forward.
-        (since > self.snap / 2.0 + SWUNG).then_some(note)
+        (since > self.snap / 2.0 + SWUNG + self.score.loose).then_some(note)
     }
 }
 
@@ -513,5 +559,25 @@ mod tests {
         project.song.pop();
         player.load(Box::new(Score::new(&project)));
         assert!(!player.playing);
+    }
+
+    #[test]
+    fn looseness_moves_notes_a_little_and_always_alike() {
+        let mut project = project(&[&[(0.0, 2), (0.25, 2), (0.5, 2), (0.75, 2), (3.75, 0)]]);
+        let beats = |p: &Project| -> Vec<f64> {
+            let score = Score::new(p);
+            score.parts[0].notes.iter().map(|n| n.beat).collect()
+        };
+        let tight = beats(&project);
+        project.loose = 100.0;
+        let loose = beats(&project);
+        assert_eq!(loose, beats(&project));
+        let reach = project.loose_beats();
+        for (a, b) in tight.iter().zip(&loose) {
+            assert!((a - b).abs() <= reach, "{a} {b}");
+        }
+        let moved = tight.iter().zip(&loose).filter(|(a, b)| a != b).count();
+        assert!(moved >= 4, "{loose:?}");
+        assert!(loose.iter().all(|b| (0.0..4.0).contains(b)));
     }
 }

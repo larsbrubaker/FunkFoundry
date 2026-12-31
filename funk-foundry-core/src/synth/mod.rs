@@ -7,16 +7,19 @@
 //! - [`kit`]: the sound of every pad.
 //! - [`voice`]: one sounding note, a drum or a tone.
 //! - [`effects`]: the filter, drive, delay and reverb the knobs control.
+//! - [`roll`]: held pads that strike again and again.
 //! - [`player`]: which notes are due, from a clip or the song.
 
 pub mod effects;
 pub mod kit;
 pub mod player;
+pub mod roll;
 pub mod voice;
 
 use crate::hub::Positions;
 use effects::Effects;
 use player::{Player, Score};
+use roll::{Rolled, Rolls};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::Arc;
@@ -51,6 +54,8 @@ pub enum Command {
     /// The step recorded hits are snapped to, in beats.
     Snap(f64),
     Click(bool),
+    /// Whether held pads repeat.
+    Roll(bool),
     /// The music to play from now on.
     Score(Box<Score>),
     Select(u8),
@@ -114,6 +119,8 @@ pub struct Remote {
     queue: Producer<Command>,
     /// Scores the engine is done with, freed here because freeing may take a while.
     retired: Consumer<Box<Score>>,
+    /// What the rolls struck.
+    pub rolled: Consumer<Rolled>,
     pub shared: Arc<Shared>,
 }
 
@@ -144,6 +151,8 @@ pub struct Engine {
     commands: Consumer<Command>,
     strikes: Producer<(u8, u8)>,
     retired: Producer<Box<Score>>,
+    rolled: Producer<Rolled>,
+    rolls: Rolls,
     scope: Producer<f32>,
     tape: Producer<[f32; 2]>,
     shared: Arc<Shared>,
@@ -173,6 +182,7 @@ pub fn channel(sample_rate: f32) -> (Remote, Engine, Feedback) {
     let (queue, commands) = RingBuffer::new(1024);
     let (strikes, strikes_rx) = RingBuffer::new(1024);
     let (retired, retired_rx) = RingBuffer::new(1024);
+    let (rolled, rolled_rx) = RingBuffer::new(1024);
     // Five seconds, for a disk that is busy.
     let (tape, tape_rx) = RingBuffer::new(sample_rate as usize * 5);
     let (scope, scope_rx) = RingBuffer::new(8192);
@@ -182,6 +192,8 @@ pub fn channel(sample_rate: f32) -> (Remote, Engine, Feedback) {
         commands,
         strikes,
         retired,
+        rolled,
+        rolls: Rolls::new(),
         scope,
         tape,
         shared: Arc::clone(&shared),
@@ -213,6 +225,7 @@ pub fn channel(sample_rate: f32) -> (Remote, Engine, Feedback) {
     let remote = Remote {
         queue,
         retired: retired_rx,
+        rolled: rolled_rx,
         shared,
     };
     (remote, engine, feedback)
@@ -246,11 +259,16 @@ impl Engine {
             Command::Strike { pad, velocity } => {
                 self.strike(pad, velocity, self.player.kit(), None);
                 self.player.hit_by_hand(pad);
+                self.rolls.strike(pad, velocity);
             }
-            Command::Release { pad } => self.release(pad),
+            Command::Release { pad } => {
+                self.release(pad);
+                self.rolls.release(pad);
+            }
             Command::Pressure { pad, value } => {
                 let held = self.voices.iter_mut().filter(|v| v.pad == pad);
                 held.for_each(|v| v.pressure = value);
+                self.rolls.press(pad, value);
             }
             Command::Fader(i, value) => self.faders[i as usize % 6] = value,
             Command::Knob(i, value) => {
@@ -263,6 +281,7 @@ impl Engine {
                 self.effects.set_delay_seconds(60.0 / bpm * 0.75);
             }
             Command::Click(on) => self.click = on,
+            Command::Roll(on) => self.rolls.on = on,
             Command::Score(score) => {
                 if let Err(rtrb::PushError::Full(old)) = self.retired.push(self.player.load(score))
                 {
@@ -367,6 +386,18 @@ impl Engine {
                     let hold = note.length as f32 * 60.0 / self.player.bpm;
                     self.strike(note.pad, note.velocity, kit, Some(hold));
                     let _ = self.strikes.push((note.pad, note.velocity));
+                }
+            }
+        }
+        for pad in 0..64 {
+            if let Some(rolled) = self.rolls.due(pad, beats, &self.player) {
+                let hold = self.player.snap * 0.8 * 60.0 / self.player.bpm as f64;
+                let kit = self.player.kit();
+                self.strike(rolled.pad, rolled.velocity, kit, Some(hold as f32));
+                let _ = self.strikes.push((rolled.pad, rolled.velocity));
+                let _ = self.rolled.push(rolled);
+                if rolled.place.is_some() {
+                    self.player.hit_by_hand(rolled.pad);
                 }
             }
         }

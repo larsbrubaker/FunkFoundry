@@ -3,7 +3,8 @@
 [![Funk Foundry playing a recorded loop](readme_hero.png)](https://larsbrubaker.github.io/FunkFoundry/)
 
 A drum machine, synth and live display for the Akai MPD26, written in Rust on
-[agg-gui](https://github.com/larsbrubaker/agg-gui). Every sound is synthesized; there are no samples.
+[agg-gui](https://github.com/larsbrubaker/agg-gui). Its kits are synthesized, and any pad can
+play a sound of your own instead.
 
 **[Play it in your browser](https://larsbrubaker.github.io/FunkFoundry/)**, with or without an MPD26.
 Or run it on your computer, where the pads answer sooner:
@@ -39,6 +40,9 @@ The knobs must send control changes, not increments (NRPN), which is one of thei
 1. **Record clips.** Pick one of the eight slots, press REC and play. The loop starts at your first
    hit, or after a counted bar with the click on, and every time round adds a layer. With AUTO on,
    the first take also sets the length: press REC again where the clip should end.
+   Played something good without REC? **KEEP WHAT I PLAYED** makes a clip of it, at the tempo you
+   played it at. Over a playing loop it adds the last time round to that loop. Knobs turned while
+   recording are part of the clip; right-click a knob to forget its moves.
 2. **Edit them** on the ARRANGE page (Tab turns the page). Click the grid to add a note, drag it to
    move it, drag the end of a bass or keys note to stretch it, right-click to remove it. Drag in the
    lane below to change how hard notes are hit. Shift-drag selects; then Delete, the arrows, or
@@ -50,7 +54,8 @@ The knobs must send control changes, not increments (NRPN), which is one of thei
    to 12 drop banks out and in. Press REC first and the time you leave each clip playing becomes the
    length of its section.
 4. **Take it with you.** EXPORT saves the song as a WAV or a 320 kbps MP3, wherever you choose; it starts in
-   the folder you chose last. REC AUDIO records what you hear while
+   the folder you chose last. Exports are brought up to the loudness of other records (-9 LUFS), their
+   peaks held by a limiter. REC AUDIO records what you hear while
    you play, knob moves included, without the click.
 
 Songs save themselves in `Music/Funk Foundry/Songs`, recorded audio goes to `Music/Funk Foundry/Recordings`, and
@@ -61,7 +66,15 @@ A clip made shorter keeps the notes that no longer fit, and shows them again whe
 
 `funk-foundry listen "My song" picture.png` measures a song (loudness, balance, each bank and section)
 and writes out its notes, so an assistant that cannot hear can still give feedback. It takes WAV files
-too.
+too. `funk-foundry export "My song" song.mp3` saves one without opening the window.
+
+**Your own sounds:** drop WAV or MP3 files on a pad, or press PAD SOUND to load one, trim it by its two
+flags and set its level. Up to 30 seconds each; the song keeps its own copy in `Music/Funk Foundry/Sounds`.
+
+**Rolls:** with ROLL on, a held pad repeats at the SNAP grid, louder the harder you press.
+
+**Feel:** on the ARRANGE page, drag SWING to delay every other sixteenth, and LOOSE to let notes stray
+from the grid and in force, as a drummer's do. Neither changes the notes themselves.
 
 **Snap:** click SNAP to choose the grid that recorded and written notes go to, from quarter notes to
 thirty-seconds and triplets, or OFF to keep your own timing. Notes already there stay put.
@@ -87,7 +100,8 @@ slot) gives every bank its own: A 36-51, B 52-67, C 68-83, D 84-99. Play the fil
 SysEx program while it is in Preset Mode, then use LEARN in each bank. The presets it replaced are there too.
 
 Without the unit: click the pads, or use `Z X C V`, `A S D F`, `Q W E R`, `1 2 3 4`. Space plays and
-stops, Enter records, Backspace undoes, B changes bank, T taps the tempo.
+stops, Enter records, Backspace undoes, B changes bank, T taps the tempo, N
+switches ROLL. Right-click a pad to give it a sound.
 
 ## Building
 

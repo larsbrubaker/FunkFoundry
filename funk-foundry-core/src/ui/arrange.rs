@@ -15,9 +15,10 @@ use agg_gui::Color;
 
 const EDITOR: Area = Area::new(24.0, 182.0, 1392.0, 452.0);
 const SONG: Area = Area::new(24.0, 644.0, 1392.0, 232.0);
-pub const TEMPO: Area = Area::new(326.0, 84.0, 74.0, 30.0);
-pub const SWING: Area = Area::new(406.0, 84.0, 84.0, 30.0);
-pub const SNAP: Area = Area::new(496.0, 84.0, 78.0, 30.0);
+pub const TEMPO: Area = Area::new(278.0, 84.0, 66.0, 30.0);
+pub const SWING: Area = Area::new(349.0, 84.0, 76.0, 30.0);
+pub const LOOSE: Area = Area::new(430.0, 84.0, 72.0, 30.0);
+pub const SNAP: Area = Area::new(507.0, 84.0, 68.0, 30.0);
 pub const COPY: Area = Area::new(740.0, 84.0, 40.0, 30.0);
 pub const CLEAR: Area = Area::new(784.0, 84.0, 44.0, 30.0);
 /// Lets the first take decide how long the clip is.
@@ -41,7 +42,7 @@ pub fn mode(i: usize) -> Area {
 }
 
 fn kit_button(i: usize) -> Area {
-    Area::new(24.0 + i as f64 * 99.0, 84.0, 94.0, 30.0)
+    Area::new(24.0 + i as f64 * 84.0, 84.0, 80.0, 30.0)
 }
 
 fn bars(i: usize) -> Area {
@@ -106,6 +107,7 @@ pub fn target(at: (f64, f64), sections: usize) -> Option<Target> {
         .or_else(|| find(16, label).map(Target::Label))
         .or_else(|| one(TEMPO, Target::Tempo))
         .or_else(|| one(SWING, Target::Swing))
+        .or_else(|| one(LOOSE, Target::Loose))
         .or_else(|| one(SNAP, Target::Quantize))
         .or_else(|| one(AUTO, Target::AutoLength))
         .or_else(|| one(LAUNCH, Target::Launching))
@@ -165,6 +167,8 @@ fn draw_tools(pen: &mut Pen, view: &View, hover: Option<Target>) {
     labelled(pen, TEMPO, &bpm, false, lit(Target::Tempo), ACCENT);
     let swing = format!("SWING {:.0}", view.project.swing);
     labelled(pen, SWING, &swing, false, lit(Target::Swing), ACCENT);
+    let loose = format!("LOOSE {:.0}", view.project.loose);
+    labelled(pen, LOOSE, &loose, false, lit(Target::Loose), ACCENT);
     labelled(
         pen,
         SNAP,

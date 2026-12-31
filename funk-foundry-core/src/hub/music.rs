@@ -95,6 +95,7 @@ impl State {
     }
 
     pub(super) fn set_recording(&mut self, on: bool) {
+        self.collect_rolls();
         self.recording = on;
         self.take = None;
         self.send(Command::Recording(on));
@@ -298,6 +299,13 @@ impl State {
     pub fn set_swing(&mut self, swing: f32) {
         self.edit(|session| {
             session.project.swing = swing.clamp(SWING.0, SWING.1);
+            session.touch();
+        });
+    }
+
+    pub fn set_loose(&mut self, loose: f32) {
+        self.edit(|session| {
+            session.project.loose = loose.clamp(0.0, 100.0);
             session.touch();
         });
     }

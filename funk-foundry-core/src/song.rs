@@ -17,6 +17,8 @@ pub const MAX_NOTES: usize = 2048;
 pub const MAX_SECTIONS: usize = 26;
 pub const MAX_SECTION_BARS: usize = 128;
 pub const SHORTEST: f64 = 0.05;
+/// The furthest a note strays from its place, in seconds.
+const LOOSEST: f64 = 0.022;
 /// Straight time, and the most swing there is: the share of an eighth its first sixteenth takes.
 pub const SWING: (f32, f32) = (50.0, 70.0);
 
@@ -218,6 +220,9 @@ pub struct Project {
     pub bpm: f32,
     #[serde(default = "straight")]
     pub swing: f32,
+    /// How much the notes stray from where they were written, from 0 to 100.
+    #[serde(default)]
+    pub loose: f32,
     pub clips: Vec<Clip>,
     pub song: Vec<Section>,
     /// The user's own sounds, at most one a pad.
@@ -238,6 +243,7 @@ impl Project {
             name: name.into(),
             bpm: 96.0,
             swing: SWING.0,
+            loose: 0.0,
             clips: (0..CLIPS).map(Clip::new).collect(),
             song: Vec::new(),
             sounds: Vec::new(),
@@ -250,6 +256,7 @@ impl Project {
         let mut project: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
         project.bpm = project.bpm.clamp(TEMPO_RANGE.0, TEMPO_RANGE.1);
         project.swing = project.swing.clamp(SWING.0, SWING.1);
+        project.loose = project.loose.clamp(0.0, 100.0);
         project.clips.truncate(CLIPS);
         for i in project.clips.len()..CLIPS {
             project.clips.push(Clip::new(i));
@@ -294,6 +301,11 @@ impl Project {
 
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+
+    /// The furthest a note strays, in beats.
+    pub fn loose_beats(&self) -> f64 {
+        LOOSEST * (self.loose * self.bpm) as f64 / 100.0 / 60.0
     }
 
     /// The user's own sound on a pad.

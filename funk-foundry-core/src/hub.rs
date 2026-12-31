@@ -5,6 +5,7 @@ mod keep;
 mod knobs;
 mod launch;
 mod music;
+mod roll;
 mod sounds;
 
 use keep::Played;
@@ -78,6 +79,8 @@ pub struct State {
     /// The grid that recorded and written notes go to, if any.
     pub snap: Option<Snap>,
     pub click: bool,
+    /// Whether held pads repeat.
+    pub rolling: bool,
     /// The name of the connected unit.
     pub device: Option<String>,
     pub audio: Result<String, String>,
@@ -262,6 +265,7 @@ impl State {
         }
         self.send(Command::Bpm(self.session.project.bpm));
         self.send(Command::Click(self.click));
+        self.send(Command::Roll(self.rolling));
         self.send(Command::Snap(self.grid().step()));
         self.send_score();
         self.send(Command::Select(self.session.clip as u8));
@@ -412,6 +416,7 @@ impl Hub {
             recording: false,
             snap: Some(Snap::SIXTEENTH),
             click: false,
+            rolling: false,
             device: None,
             audio: Err("starting".into()),
             layout,
