@@ -1,15 +1,15 @@
 //! What happens to whole songs: opening, naming, recording and exporting them.
 
 use crate::demo;
+use crate::files;
 use crate::hub::Hub;
 use crate::library::Library;
-use crate::mixdown::{self, Format, What};
+use crate::mixdown::{Format, Saving, What};
 use crate::song::Project;
 use crate::synth::Feedback;
 use crate::tape::Tape;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
-use std::thread::{self, JoinHandle};
 
 const LONGEST_NAME: usize = 40;
 
@@ -32,13 +32,67 @@ pub enum Naming {
     Clip(usize),
 }
 
+/// An export being written: by a thread, or in a browser, which has none here, a little every frame.
+struct Export {
+    path: PathBuf,
+    #[cfg(not(target_arch = "wasm32"))]
+    worker: std::thread::JoinHandle<Result<f64, String>>,
+    #[cfg(target_arch = "wasm32")]
+    saving: Box<Saving>,
+}
+
+impl Export {
+    #[cfg(not(target_arch = "wasm32"))]
+    fn new(path: PathBuf, mut saving: Saving) -> Self {
+        let worker = std::thread::spawn(move || {
+            let done = loop {
+                if let Some(done) = saving.step().transpose() {
+                    break done;
+                }
+            };
+            agg_gui::animation::signal_async_state_change();
+            done
+        });
+        Self { path, worker }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn new(path: PathBuf, saving: Saving) -> Self {
+        let saving = Box::new(saving);
+        Self { path, saving }
+    }
+
+    /// The length in seconds or what went wrong, once it is over.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll(self) -> Result<Result<f64, String>, Self> {
+        if !self.worker.is_finished() {
+            return Err(self);
+        }
+        let failed = |_| Err("the writer stopped".into());
+        Ok(self.worker.join().unwrap_or_else(failed))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn poll(mut self) -> Result<Result<f64, String>, Self> {
+        // Leaves time to draw, and to keep what is being played going.
+        let start = web_time::Instant::now();
+        while start.elapsed().as_millis() < 8 {
+            if let Some(done) = self.saving.step().transpose() {
+                return Ok(done);
+            }
+        }
+        agg_gui::animation::request_draw();
+        Err(self)
+    }
+}
+
 pub struct Desk {
     hub: Hub,
     library: Library,
     save_as: SaveAs,
     asking: Option<Asking>,
     tape: Option<Tape>,
-    export: Option<JoinHandle<Result<(PathBuf, f64), String>>>,
+    export: Option<Export>,
     /// The saved songs, while their list is open, and how far it is scrolled.
     pub songs: Option<(Vec<String>, usize)>,
     pub naming: Option<(Naming, String)>,
@@ -241,7 +295,7 @@ impl Desk {
         });
     }
 
-    /// Writes the file on a thread of its own, once it is known where.
+    /// Starts writing the file, once it is known where.
     fn export_to(&mut self, asked: Asking, mut path: PathBuf) {
         let Asking {
             project,
@@ -253,17 +307,16 @@ impl Desk {
         if !extension.eq_ignore_ascii_case(format.extension()) {
             path.as_mut_os_string()
                 .push(format!(".{}", format.extension()));
-            if path.exists() {
+            if files::exists(&path) {
                 // The dialog asked about another name.
                 self.say(format!("Export did not start: {} exists", path.display()));
                 return;
             }
         }
-        self.export = Some(thread::spawn(move || {
-            let seconds = mixdown::save(&project, what, format, &path);
-            agg_gui::animation::signal_async_state_change();
-            seconds.map(|seconds| (path, seconds))
-        }));
+        match Saving::start(&project, what, format, &path) {
+            Ok(saving) => self.export = Some(Export::new(path, saving)),
+            Err(problem) => self.say(format!("Export failed: {problem}")),
+        }
     }
 
     /// Looks after work that ends by itself; called every frame.
@@ -275,15 +328,15 @@ impl Desk {
                 Err(TryRecvError::Disconnected) => {}
             }
         }
-        if self.export.as_ref().is_some_and(JoinHandle::is_finished) {
-            let done = self.export.take().map(JoinHandle::join);
-            match done {
-                Some(Ok(Ok((path, seconds)))) => self.say(saved(&path, seconds)),
-                Some(Ok(Err(problem))) => self.say(format!("Export failed: {problem}")),
-                _ => self.say("Export failed".into()),
+        if let Some(export) = self.export.take() {
+            let path = export.path.clone();
+            match export.poll() {
+                Ok(Ok(seconds)) => self.say(saved(&path, seconds)),
+                Ok(Err(problem)) => self.say(format!("Export failed: {problem}")),
+                Err(export) => self.export = Some(export),
             }
         }
-        if self.tape.as_ref().is_some_and(Tape::ended) {
+        if self.tape.as_mut().is_some_and(Tape::poll) {
             self.toggle_tape(feedback);
         }
     }

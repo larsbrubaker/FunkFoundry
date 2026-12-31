@@ -8,7 +8,7 @@ use super::{Page, Target, View};
 use crate::hub::State;
 use crate::song::TEMPO_RANGE;
 use agg_gui::{Color, Key};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 /// A longer pause starts a new count.
 const PAUSE: Duration = Duration::from_secs(2);

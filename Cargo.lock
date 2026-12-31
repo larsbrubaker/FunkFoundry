@@ -221,6 +221,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "agg-gui-web-shell"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "461230bfb6a0275166fa93eb7dc15aae8ba69d85b933af2265cd059f1dbe14dc"
+dependencies = [
+ "agg-gui",
+ "agg-gui-wgpu",
+ "console_error_panic_hook",
+ "js-sys",
+ "log",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+ "wgpu",
+]
+
+[[package]]
 name = "agg-gui-wgpu"
 version = "0.11.1"
 dependencies = [
@@ -919,6 +937,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ca0197aee26d1ae37445ee532fefce43251d24cc7c166799f4d46817f1d3973"
 dependencies = [
  "crossbeam-utils",
+]
+
+[[package]]
+name = "console_error_panic_hook"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a06aeb73f470f66dcdbf7223caeebb85984942f22f1adb2a088cf9668146bbbc"
+dependencies = [
+ "cfg-if",
+ "wasm-bindgen",
 ]
 
 [[package]]
@@ -1652,6 +1680,7 @@ dependencies = [
  "rump3",
  "serde",
  "serde_json",
+ "web-time",
 ]
 
 [[package]]
@@ -1667,6 +1696,19 @@ dependencies = [
  "pollster 0.4.0",
  "rfd",
  "serde_json",
+]
+
+[[package]]
+name = "funk-foundry-web"
+version = "0.1.0"
+dependencies = [
+ "agg-gui",
+ "agg-gui-web-shell",
+ "funk-foundry-core",
+ "js-sys",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -4882,6 +4924,7 @@ dependencies = [
  "thiserror 2.0.27",
  "wgpu-core-deps-apple",
  "wgpu-core-deps-emscripten",
+ "wgpu-core-deps-wasm",
  "wgpu-core-deps-windows-linux-android",
  "wgpu-hal",
  "wgpu-naga-bridge",
@@ -4902,6 +4945,15 @@ name = "wgpu-core-deps-emscripten"
 version = "29.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "01e09be551dc939498bdd5f6b2c66e55ab275dad25825267a08605a80fc9f0af"
+dependencies = [
+ "wgpu-hal",
+]
+
+[[package]]
+name = "wgpu-core-deps-wasm"
+version = "29.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af1fb1798be2a912497d4c224f72d39bb0cb34af50e8bcc29865bc339c943059"
 dependencies = [
  "wgpu-hal",
 ]

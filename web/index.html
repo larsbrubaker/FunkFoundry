@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0a0b12" />
+    <meta name="description" content="Funk Foundry: a drum machine, synth and song maker for the Akai MPD26, the mouse or the keyboard. Runs in your browser; built in Rust on agg-gui." />
+    <title>Funk Foundry</title>
+    <style>
+      /* Everything you see is drawn by agg-gui into the canvas. */
+      html, body { margin: 0; height: 100%; overflow: hidden; background: #0a0b12; }
+      canvas { display: block; position: fixed; inset: 0; width: 100vw; height: 100vh; outline: none; touch-action: none; }
+      #failed { color: #e8eaf4; font: 18px sans-serif; padding: 24px; }
+    </style>
+  </head>
+  <body>
+    <canvas id="funk-foundry" tabindex="0"></canvas>
+    <script type="module">
+      // The files keep their names from one version to the next; publishing puts the commit here so
+      // that no browser mixes an old one with a new one.
+      const version = "BUILD";
+      try {
+        const app = await import(`./pkg/funk_foundry_web.js?v=${version}`);
+        await app.default({ module_or_path: `./pkg/funk_foundry_web_bg.wasm?v=${version}` });
+      } catch (error) {
+        console.error(error);
+        const text = document.createElement("p");
+        text.id = "failed";
+        text.textContent = `Funk Foundry could not start: ${error?.message ?? error}`;
+        document.body.replaceChildren(text);
+      }
+    </script>
+  </body>
+</html>

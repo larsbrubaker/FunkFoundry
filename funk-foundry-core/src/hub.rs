@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 const LOG_LINES: usize = 64;
 /// How long after its last move a control counts as at rest.
@@ -285,6 +285,11 @@ impl State {
         }
     }
 
+    /// Whether there is something to save, now or once it comes to rest.
+    pub fn unsaved(&self) -> bool {
+        self.session.unsaved() || self.layout_changed || self.positions_changed
+    }
+
     /// The layout, once, after the learn walk changed it.
     pub fn take_changed_layout(&mut self) -> Option<Layout> {
         std::mem::take(&mut self.layout_changed).then(|| self.layout.clone())
@@ -427,7 +432,7 @@ impl Hub {
             return;
         };
         // A song nobody has put anything into leaves no file.
-        if project.is_empty() && !library.path(&project.name).exists() {
+        if project.is_empty() && !library.has(&project.name) {
             return;
         }
         if let Err(error) = library.save(&project) {

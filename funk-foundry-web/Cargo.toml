@@ -1,0 +1,71 @@
+# funk-foundry-web: the browser shell. agg-gui-web-shell owns the canvas, the frame loop and input;
+# this crate adds sound, the MPD26 over Web MIDI, and files in the browser's own storage. Off wasm32
+# it is empty, so that the workspace builds everywhere.
+[package]
+name = "funk-foundry-web"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Browser shell for Funk Foundry."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+agg-gui = { workspace = true }
+agg-gui-web-shell = { workspace = true }
+funk-foundry-core = { path = "../funk-foundry-core" }
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.web-sys]
+version = "0.3"
+features = [
+    # The sound.
+    "AudioContext",
+    "AudioContextState",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioWorklet",
+    "AudioWorkletNode",
+    "AudioWorkletNodeOptions",
+    "BaseAudioContext",
+    "MessageEvent",
+    "MessagePort",
+    "Worklet",
+    # The unit.
+    "MidiAccess",
+    "MidiConnectionEvent",
+    "MidiInput",
+    "MidiInputMap",
+    "MidiMessageEvent",
+    "MidiOptions",
+    "MidiPort",
+    "MidiPortDeviceState",
+    "Navigator",
+    # The files.
+    "IdbDatabase",
+    "IdbFactory",
+    "IdbObjectStore",
+    "IdbOpenDbRequest",
+    "IdbRequest",
+    "IdbTransaction",
+    "IdbTransactionMode",
+    # Downloads and the page.
+    "AddEventListenerOptions",
+    "Blob",
+    "BlobPropertyBag",
+    "Document",
+    "Element",
+    "Event",
+    "EventTarget",
+    "HtmlAnchorElement",
+    "HtmlElement",
+    "Url",
+    "Window",
+    "console",
+]

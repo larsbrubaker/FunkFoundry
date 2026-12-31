@@ -44,8 +44,8 @@ use slide::Slide;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::{Duration, Instant};
 use tempo::TempoPanel;
+use web_time::{Duration, Instant};
 
 /// Where the interface looks for the engine's news. The shell puts a new one here when it has to
 /// reopen the audio device, which starts a new engine.

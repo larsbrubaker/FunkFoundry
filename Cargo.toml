@@ -2,9 +2,11 @@
 #
 # - funk-foundry-core   (rlib) everything testable: MIDI, the pad map, the sound engine, the interface.
 # - funk-foundry-native (bin)  the desktop shell: window (agg-gui-shell), MIDI ports, audio output.
+# - funk-foundry-web    (cdylib) the browser shell: sound, Web MIDI and storage; web/ is its page.
 [workspace]
 resolver = "2"
-members = ["funk-foundry-core", "funk-foundry-native"]
+members = ["funk-foundry-core", "funk-foundry-native", "funk-foundry-web"]
+default-members = ["funk-foundry-native"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,6 +21,7 @@ publish = false
 [workspace.dependencies]
 agg-gui = "0.9"
 agg-gui-shell = "0.11"
+agg-gui-web-shell = "0.10"
 
 # The sound engine runs on the audio thread, so debug builds are optimized as well.
 [profile.dev]

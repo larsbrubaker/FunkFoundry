@@ -8,19 +8,59 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
 
-/// A recording forgotten overnight would fill the disk; this is about 1 GB.
-const LONGEST: f64 = 3600.0;
+/// A recording forgotten overnight would fill the disk; this is about 1 GB. A browser holds it all in
+/// memory, so there it is less.
+const LONGEST: f64 = if cfg!(target_arch = "wasm32") {
+    600.0
+} else {
+    3600.0
+};
 
-type Frames = Consumer<[f32; 2]>;
+/// What does the writing: a thread, or in a browser, which has none here, whoever calls
+/// [`Tape::poll`].
+#[cfg(not(target_arch = "wasm32"))]
+type Worker = std::thread::JoinHandle<(Reel, io::Result<()>)>;
+#[cfg(target_arch = "wasm32")]
+type Worker = (Reel, io::Result<()>);
+
+struct Reel {
+    frames: Consumer<[f32; 2]>,
+    writer: Writer,
+    shared: Arc<Shared>,
+}
+
+impl Reel {
+    /// Writes what has come in, and says whether there is more to wait for.
+    fn step(&mut self) -> io::Result<bool> {
+        // Read before the queue is emptied, so the last frames are not left in it.
+        let more = self.shared.taping.load(Relaxed) && self.writer.seconds() < LONGEST;
+        while let Ok(frame) = self.frames.pop() {
+            self.writer.push(frame)?;
+        }
+        self.writer.flush()?;
+        Ok(more)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn run(mut self) -> (Self, io::Result<()>) {
+        let written = loop {
+            match self.step() {
+                Ok(true) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                Ok(false) => break Ok(()),
+                Err(error) => break Err(error),
+            }
+        };
+        self.shared.taping.store(false, Relaxed);
+        (self, written)
+    }
+}
 
 /// A recording under way. Dropping it finishes the file.
 pub struct Tape {
     shared: Arc<Shared>,
     path: PathBuf,
-    thread: Option<JoinHandle<(Frames, io::Result<f64>)>>,
+    worker: Option<Worker>,
 }
 
 impl Tape {
@@ -32,16 +72,19 @@ impl Tape {
         let shared = Arc::clone(&feedback.shared);
         shared.tape_lost.store(0, Relaxed);
         shared.taping.store(true, Relaxed);
-        let flag = Arc::clone(&shared);
-        let thread = thread::spawn(move || {
-            let written = write(&mut frames, writer, &flag);
-            flag.taping.store(false, Relaxed);
-            (frames, written)
-        });
+        let reel = Reel {
+            frames,
+            writer,
+            shared: Arc::clone(&shared),
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let worker = std::thread::spawn(move || reel.run());
+        #[cfg(target_arch = "wasm32")]
+        let worker = (reel, Ok(()));
         Ok(Self {
             shared,
             path,
-            thread: Some(thread),
+            worker: Some(worker),
         })
     }
 
@@ -49,46 +92,51 @@ impl Tape {
         &self.path
     }
 
-    /// Whether it ended by itself.
-    pub fn ended(&self) -> bool {
-        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    /// Called every frame. Says whether the recording ended by itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn poll(&mut self) -> bool {
+        self.worker.as_ref().is_none_or(|w| w.is_finished())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn poll(&mut self) -> bool {
+        let Some((reel, written)) = &mut self.worker else {
+            return true;
+        };
+        match reel.step() {
+            Ok(more) => !more,
+            Err(error) => {
+                *written = Err(error);
+                true
+            }
+        }
     }
 
     /// Finishes the file and returns its length in seconds.
     pub fn finish(mut self, feedback: &mut Feedback) -> Result<f64, String> {
-        self.shared.taping.store(false, Relaxed);
-        let thread = self.thread.take().ok_or("not recording")?;
-        let (frames, written) = thread.join().map_err(|_| "the recorder failed")?;
-        feedback.tape = Some(frames);
-        let seconds = written.map_err(|e| e.to_string())?;
+        let (reel, written) = self.stop().ok_or("the recorder failed")?;
+        feedback.tape = Some(reel.frames);
+        written.map_err(|e| e.to_string())?;
         match self.shared.tape_lost.load(Relaxed) {
-            0 => Ok(seconds),
-            lost => Err(format!("the disk was too slow: {lost} samples are missing")),
+            0 => Ok(reel.writer.seconds()),
+            lost => Err(format!("writing was too slow: {lost} samples are missing")),
         }
+    }
+
+    fn stop(&mut self) -> Option<(Reel, io::Result<()>)> {
+        self.shared.taping.store(false, Relaxed);
+        #[cfg(target_arch = "wasm32")]
+        self.poll();
+        let worker = self.worker.take()?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let worker = worker.join().ok()?;
+        Some(worker)
     }
 }
 
 impl Drop for Tape {
     fn drop(&mut self) {
-        self.shared.taping.store(false, Relaxed);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-fn write(frames: &mut Frames, mut writer: Writer, shared: &Shared) -> io::Result<f64> {
-    loop {
-        // Read before the queue is emptied, so the last frames are not left in it.
-        let more = shared.taping.load(Relaxed) && writer.seconds() < LONGEST;
-        while let Ok(frame) = frames.pop() {
-            writer.push(frame)?;
-        }
-        writer.flush()?;
-        if !more {
-            return Ok(writer.seconds());
-        }
-        thread::sleep(Duration::from_millis(100));
+        self.stop();
     }
 }
 

@@ -15,6 +15,7 @@
 
 pub mod demo;
 mod fft;
+pub mod files;
 pub mod hub;
 pub mod layout;
 pub mod library;
@@ -23,6 +24,7 @@ pub mod midi;
 pub mod mixdown;
 pub mod mp3;
 pub mod session;
+pub mod settings;
 pub mod song;
 pub mod synth;
 pub mod tape;
@@ -32,4 +34,5 @@ pub mod wav;
 pub use hub::{Hub, Positions};
 pub use layout::{Control, Layout};
 pub use library::Library;
+pub use settings::Settings;
 pub use ui::build_app;

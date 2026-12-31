@@ -1,14 +1,14 @@
 //! Stereo MP3 files at the highest constant rate the format has.
 
+use crate::files::{self, NewFile};
 use rump3::{BitrateMode, EncodeError, Encoder, EncoderOptions};
-use std::fs::File;
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
 
 pub const KBPS: u32 = 320;
 
 pub struct Writer {
-    file: BufWriter<File>,
+    file: NewFile,
     encoder: Encoder,
     /// Frames made and not yet written.
     made: Vec<u8>,
@@ -27,7 +27,7 @@ impl Writer {
         };
         Ok(Self {
             encoder: Encoder::new(rate, 2, options).map_err(problem)?,
-            file: BufWriter::new(File::create_new(path)?),
+            file: files::create_new(path)?,
             made: Vec::new(),
         })
     }

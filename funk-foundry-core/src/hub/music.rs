@@ -8,7 +8,7 @@ use crate::song::{
 use crate::synth::player::Score;
 use crate::synth::{Command, Shared};
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Instant;
+use web_time::Instant;
 
 impl State {
     pub(super) fn send_score(&mut self) {

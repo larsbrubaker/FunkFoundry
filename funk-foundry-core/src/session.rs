@@ -1,7 +1,7 @@
 //! The song being worked on, what is selected in it, and the way back from every change.
 
 use crate::song::{Clip, Project, Section, CLIPS, MAX_SECTIONS, MAX_SECTION_BARS};
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 const UNDO_STEPS: usize = 200;
 /// How long the song must rest before it is saved.

@@ -1,15 +1,20 @@
 # Funk Foundry
 
-![Funk Foundry playing a recorded loop](readme_hero.png)
+[![Funk Foundry playing a recorded loop](readme_hero.png)](https://larsbrubaker.github.io/FunkFoundry/)
 
 A drum machine, synth and live display for the Akai MPD26, written in Rust on
 [agg-gui](https://github.com/larsbrubaker/agg-gui). Every sound is synthesized; there are no samples.
+
+**[Play it in your browser](https://larsbrubaker.github.io/FunkFoundry/)**, with or without an MPD26.
+Or run it on your computer, where the pads answer sooner:
 
 ```bash
 cargo run --release
 ```
 
-Plug the MPD26 in before or after starting; Funk Foundry finds it either way.
+Plug the MPD26 in before or after starting; Funk Foundry finds it either way. In a browser, allow MIDI
+when it asks; Chrome, Edge and Firefox have it, Safari does not. Songs made there stay in that browser,
+and exports arrive among your downloads.
 
 ## First run: LEARN MY MPD26
 
@@ -83,3 +88,14 @@ SysEx program while it is in Preset Mode, then use LEARN in each bank. The prese
 
 Without the unit: click the pads, or use `Z X C V`, `A S D F`, `Q W E R`, `1 2 3 4`. Space plays and
 stops, Enter records, Backspace undoes, B changes bank, T taps the tempo.
+
+## Building
+
+`funk-foundry-core` holds everything that can be tested, `funk-foundry-native` the desktop window and
+`funk-foundry-web` the browser's page. On Linux, install `libasound2-dev` and `libgtk-3-dev` first.
+
+```bash
+cargo test --workspace
+wasm-pack build funk-foundry-web --target web --out-dir ../web/pkg --no-typescript --no-pack
+python3 -m http.server 5198 --directory web
+```

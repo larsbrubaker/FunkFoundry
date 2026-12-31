@@ -49,6 +49,10 @@ pub fn draw(pen: &mut Pen, view: &View, hover: Option<Target>) {
         pen.text(name, area.x + 12.0, y, 15.0, INK, Align::Left);
         pen.text(about, area.x + 56.0, y - 1.0, 10.5, DIM, Align::Left);
     }
-    let note = "Next, you choose where it goes";
+    let note = if cfg!(target_arch = "wasm32") {
+        "It arrives among your downloads"
+    } else {
+        "Next, you choose where it goes"
+    };
     pen.text(note, left, PANEL.y + 152.0, 10.0, DIM, Align::Left);
 }

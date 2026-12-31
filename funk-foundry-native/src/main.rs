@@ -21,9 +21,8 @@ mod save_as;
 
 use agg_gui::{App, Key, Modifiers, Size};
 use agg_gui_shell::{run, Frame, ShellConfig, ShellControl, ShellError, ShellHost, WgpuGfxCtx};
-use funk_foundry_core::song::Project;
 use funk_foundry_core::ui::FeedbackSlot;
-use funk_foundry_core::{build_app, Hub, Layout, Library, Positions};
+use funk_foundry_core::{build_app, Hub, Library, Settings};
 use output::Output;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -32,8 +31,7 @@ struct Host {
     hub: Hub,
     feedback: FeedbackSlot,
     output: Output,
-    folder: Option<PathBuf>,
-    library: Library,
+    settings: Settings,
     /// The time each frame took to paint, while a screenshot is being made.
     paints: Option<Vec<Duration>>,
 }
@@ -41,7 +39,7 @@ struct Host {
 impl ShellHost for Host {
     fn on_frame(&mut self, _app: &mut App, _frame: &Frame) {
         self.output.reopen_if_lost(&self.hub, &self.feedback);
-        self.save(false);
+        self.settings.save(&self.hub, false);
     }
 
     fn paint(&mut self, app: &mut App, ctx: &mut WgpuGfxCtx, frame: &Frame) {
@@ -53,9 +51,7 @@ impl ShellHost for Host {
     }
 
     fn on_exit(&mut self, _app: &mut App) {
-        // Even a control still moving a moment ago.
-        self.hub.lock().last_control = None;
-        self.save(true);
+        self.settings.save(&self.hub, true);
         // Finishes a recording under way.
         self.feedback.borrow_mut().take();
         if let Some(paints) = self.paints.as_mut().filter(|p| !p.is_empty()) {
@@ -72,38 +68,7 @@ impl ShellHost for Host {
 
     fn on_idle(&mut self, _app: &mut App, _control: &mut ShellControl<'_>) {
         self.output.reopen_if_lost(&self.hub, &self.feedback);
-        self.save(false);
-    }
-}
-
-const MAP: &str = "mpd26.json";
-const POSITIONS: &str = "positions.json";
-
-impl Host {
-    /// Writes what changed. Little enough, and seldom enough, to do on the interface's thread.
-    fn save(&mut self, now: bool) {
-        self.hub.save(&self.library, now);
-        let (layout, positions) = {
-            let mut state = self.hub.lock();
-            (state.take_changed_layout(), state.take_settled_positions())
-        };
-        let files = [
-            (MAP, layout.map(|l| l.to_json())),
-            (
-                POSITIONS,
-                positions.and_then(|p| serde_json::to_string(&p).ok()),
-            ),
-        ];
-        for (name, text) in files {
-            let (Some(text), Some(folder)) = (text, &self.folder) else {
-                continue;
-            };
-            let written = std::fs::create_dir_all(folder)
-                .and_then(|()| std::fs::write(folder.join(name), text));
-            if let Err(error) = written {
-                self.hub.lock().hint = Some(format!("{name} was not saved: {error}"));
-            }
-        }
+        self.settings.save(&self.hub, false);
     }
 }
 
@@ -121,27 +86,8 @@ fn main() -> Result<(), ShellError> {
         return Ok(());
     }
     let folder = dirs::config_dir().map(|folder| folder.join("Funk Foundry"));
-    let read = |name| std::fs::read_to_string(folder.as_ref()?.join(name)).ok();
-    let hub = Hub::new(
-        read(MAP)
-            .and_then(|json| Layout::from_json(&json))
-            .unwrap_or_default(),
-    );
-    let positions = read(POSITIONS).and_then(|json| serde_json::from_str::<Positions>(&json).ok());
-    if let Some(positions) = positions {
-        hub.lock().restore(positions);
-    }
-    // The song worked on last; one that cannot be read is left alone and a new one begun.
-    let latest = library.songs().into_iter().next();
-    let project = match latest.map(|name| (library.open(&name), name)) {
-        Some((Ok(project), _)) => project,
-        Some((Err(problem), name)) => {
-            hub.lock().hint = Some(format!("\"{name}\" cannot be opened: {problem}"));
-            Project::new(&library.free_name("New song"))
-        }
-        None => Project::new(&library.free_name("New song")),
-    };
-    hub.lock().open(project);
+    let settings = Settings::new(folder.clone(), library.clone());
+    let hub = settings.start(false);
     let feedback = FeedbackSlot::default();
 
     let mut config = ShellConfig::new("Funk Foundry")
@@ -159,8 +105,8 @@ fn main() -> Result<(), ShellError> {
     ports::listen(hub.clone());
     let output = Output::open(&hub, &feedback);
     run(config, move |_init| {
-        let save_as = save_as::dialog(library.clone(), folder.clone());
-        let mut app = build_app(hub.clone(), feedback.clone(), library.clone(), save_as);
+        let save_as = save_as::dialog(library.clone(), folder);
+        let mut app = build_app(hub.clone(), feedback.clone(), library, save_as);
         // Keys go to the widget that has the focus, which it gets in the first layout.
         app.layout(Size::new(1440.0, 900.0));
         for key in std::env::var("FUNK_FOUNDRY_KEYS")
@@ -180,8 +126,7 @@ fn main() -> Result<(), ShellError> {
                 hub,
                 feedback,
                 output,
-                folder,
-                library,
+                settings,
                 paints,
             },
         ))

@@ -1,7 +1,7 @@
 //! 24-bit stereo WAV files.
 
-use std::fs::File;
-use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use crate::files::{self, NewFile};
+use std::io::{self, Seek, SeekFrom, Write};
 use std::path::Path;
 
 const HEADER: u32 = 44;
@@ -10,7 +10,7 @@ const FRAME: u32 = 6;
 const MAX_FRAMES: u32 = (u32::MAX - HEADER) / FRAME;
 
 pub struct Writer {
-    file: BufWriter<File>,
+    file: NewFile,
     rate: u32,
     frames: u32,
 }
@@ -19,7 +19,7 @@ impl Writer {
     /// Fails if the file exists.
     pub fn create(path: &Path, rate: u32) -> io::Result<Self> {
         let mut writer = Self {
-            file: BufWriter::new(File::create_new(path)?),
+            file: files::create_new(path)?,
             rate,
             frames: 0,
         };
