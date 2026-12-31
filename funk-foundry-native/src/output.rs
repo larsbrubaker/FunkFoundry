@@ -1,9 +1,9 @@
 //! The audio output. Its callback runs the sound engine and nothing else.
 
-use beatwell_core::ui::FeedbackSlot;
-use beatwell_core::{synth, Hub};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, SampleFormat, StreamError, SupportedBufferSize};
+use funk_foundry_core::ui::FeedbackSlot;
+use funk_foundry_core::{synth, Hub};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -68,7 +68,7 @@ fn start(
     }
     let channels = config.channels as usize;
     let (commands, mut engine, news) = synth::channel(config.sample_rate as f32);
-    let mute = std::env::var_os("BEATWELL_MUTE").is_some();
+    let mute = std::env::var_os("FUNK_FOUNDRY_MUTE").is_some();
     let stream = device
         .build_output_stream(
             &config,

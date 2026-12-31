@@ -107,14 +107,11 @@ fn fitted(text: &str, width: f64, size: f64, keep_end: bool) -> String {
 }
 
 pub fn draw(pen: &mut Pen, view: &View, hover: Option<Target>) {
-    pen.text(
-        "BEATWELL",
-        if view.page == Page::Play { LEFT } else { 24.0 },
-        64.0,
-        34.0,
-        INK,
-        Align::Left,
-    );
+    let (left, size) = match view.page {
+        Page::Play => (LEFT, 34.0),
+        Page::Arrange => (24.0, 27.0),
+    };
+    pen.text("FUNK FOUNDRY", left, 62.0, size, INK, Align::Left);
     let mut row = |y: f64, ok: bool, text: &str| {
         let color = if ok { GREEN } else { RED };
         pen.disc((RIGHT - 6.0, y - 4.5), 4.5, color);

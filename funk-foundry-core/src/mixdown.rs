@@ -134,7 +134,7 @@ fn write(project: &Project, what: What, format: Format, path: &Path) -> Result<f
 /// only once the new one is whole.
 pub fn save(project: &Project, what: What, format: Format, path: &Path) -> Result<f64, String> {
     let folder = path.parent().unwrap_or(Path::new(""));
-    let draft = free_file(folder, ".Beatwell export", "part").map_err(|e| e.to_string())?;
+    let draft = free_file(folder, ".Funk Foundry export", "part").map_err(|e| e.to_string())?;
     let done = write(project, what, format, &draft).and_then(|seconds| {
         match std::fs::rename(&draft, path) {
             Ok(()) => Ok(seconds),

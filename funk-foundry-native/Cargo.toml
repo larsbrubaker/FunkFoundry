@@ -1,19 +1,20 @@
-# beatwell-native: the desktop window, the MIDI ports and the audio output.
+# funk-foundry-native: the desktop window, the MIDI ports and the audio output.
 [package]
-name = "beatwell-native"
+name = "funk-foundry-native"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
-description = "Desktop shell for Beatwell."
+description = "Desktop shell for Funk Foundry."
 
 [[bin]]
-name = "beatwell"
+name = "funk-foundry"
 path = "src/main.rs"
 
 [dependencies]
-beatwell-core = { path = "../beatwell-core" }
+funk-foundry-core = { path = "../funk-foundry-core" }
 agg-gui = { workspace = true }
 agg-gui-shell = { workspace = true }
 cpal = "0.17"

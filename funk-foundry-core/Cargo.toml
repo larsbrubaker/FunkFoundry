@@ -1,12 +1,13 @@
-# beatwell-core: no window, MIDI port or audio device code, so all of it runs in tests.
+# funk-foundry-core: no window, MIDI port or audio device code, so all of it runs in tests.
 [package]
-name = "beatwell-core"
+name = "funk-foundry-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
-description = "Pad map, sound engine and interface of Beatwell."
+description = "Pad map, sound engine and interface of Funk Foundry."
 
 [dependencies]
 agg-gui = { workspace = true }

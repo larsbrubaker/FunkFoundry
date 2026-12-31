@@ -2,8 +2,8 @@
 //!
 //! The dialog does not hold up the interface, so the music and its lights go on behind it.
 
-use beatwell_core::library::{free_file, Library};
-use beatwell_core::ui::SaveAs;
+use funk_foundry_core::library::{free_file, Library};
+use funk_foundry_core::ui::SaveAs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 

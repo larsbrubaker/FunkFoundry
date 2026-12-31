@@ -1,6 +1,6 @@
-# Beatwell
+# Funk Foundry
 
-![Beatwell playing a recorded loop](readme_hero.png)
+![Funk Foundry playing a recorded loop](readme_hero.png)
 
 A drum machine, synth and live display for the Akai MPD26, written in Rust on
 [agg-gui](https://github.com/larsbrubaker/agg-gui). Every sound is synthesized; there are no samples.
@@ -9,20 +9,20 @@ A drum machine, synth and live display for the Akai MPD26, written in Rust on
 cargo run --release
 ```
 
-Plug the MPD26 in before or after starting; Beatwell finds it either way.
+Plug the MPD26 in before or after starting; Funk Foundry finds it either way.
 
 ## First run: LEARN MY MPD26
 
-Each MPD26 preset sends different notes and CC numbers, so Beatwell learns yours. Press **LEARN MY
+Each MPD26 preset sends different notes and CC numbers, so Funk Foundry learns yours. Press **LEARN MY
 MPD26** and follow the display: choose bank A on the unit, hit pads 1 to 16, move the faders, turn
 the knobs, press the transport buttons. The map is saved. The other banks are taken to start an
 octave apart; if yours do not, choose the bank on screen and on the unit and press LEARN again.
 
-The unit's bank buttons send nothing, so Beatwell sees a change of bank from the notes. Pads 13 to 16
+The unit's bank buttons send nothing, so Funk Foundry sees a change of bank from the notes. Pads 13 to 16
 send the same notes as pads 1 to 4 of the next bank: after changing bank, hit any of pads 5 to 12 and
-Beatwell follows.
+Funk Foundry follows.
 
-Knobs and faders cannot be read either until they move. Beatwell starts from where they last were and
+Knobs and faders cannot be read either until they move. Funk Foundry starts from where they last were and
 marks each "move me" until the unit reports it.
 
 The knobs must send control changes, not increments (NRPN), which is one of their edit modes.
@@ -48,13 +48,13 @@ The knobs must send control changes, not increments (NRPN), which is one of thei
    the folder you chose last. REC AUDIO records what you hear while
    you play, knob moves included, without the click.
 
-Songs save themselves in `Music/Beatwell/Songs`, recorded audio goes to `Music/Beatwell/Recordings`, and
+Songs save themselves in `Music/Funk Foundry/Songs`, recorded audio goes to `Music/Funk Foundry/Recordings`, and
 neither ever replaces another file. Double-click a clip, or click the song's name, to rename it.
 SONGS also has a demo tune to take apart.
 
 A clip made shorter keeps the notes that no longer fit, and shows them again when it is made longer.
 
-`beatwell listen "My song" picture.png` measures a song (loudness, balance, each bank and section)
+`funk-foundry listen "My song" picture.png` measures a song (loudness, balance, each bank and section)
 and writes out its notes, so an assistant that cannot hear can still give feedback. It takes WAV files
 too.
 
@@ -77,7 +77,7 @@ anywhere, on either page.
 | << / >> | Undoes the last pass or edit / switches the click |
 
 The MPD26 does not say which bank is chosen, and its own presets give neighbouring banks four notes in
-common, so the bank can only be guessed from them. `mpd26/beatwell-preset-01.syx` (or `-30`, for that
+common, so the bank can only be guessed from them. `mpd26/funk-foundry-preset-01.syx` (or `-30`, for that
 slot) gives every bank its own: A 36-51, B 52-67, C 68-83, D 84-99. Play the file to the unit with any
 SysEx program while it is in Preset Mode, then use LEARN in each bank. The presets it replaced are there too.
 

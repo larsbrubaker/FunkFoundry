@@ -1,4 +1,4 @@
-//! # beatwell-core
+//! # funk-foundry-core
 //!
 //! Plays drums and synths from an Akai MPD26 and shows what the unit is doing.
 //!

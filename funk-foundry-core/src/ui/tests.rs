@@ -515,7 +515,7 @@ fn an_empty_song_explains_itself_and_can_be_filled_at_once() {
     assert!(rig.hub.lock().playing());
 }
 
-/// Set BEATWELL_TEST_PICTURES to a folder to look at what this draws.
+/// Set FUNK_FOUNDRY_TEST_PICTURES to a folder to look at what this draws.
 #[test]
 fn a_dragged_section_leaves_room_where_it_will_land() {
     let mut rig = Rig::arranging();
@@ -561,7 +561,7 @@ fn a_dragged_section_leaves_room_where_it_will_land() {
 impl Rig {
     fn picture(&mut self, name: &str) {
         self.draw();
-        if let Some(folder) = std::env::var_os("BEATWELL_TEST_PICTURES") {
+        if let Some(folder) = std::env::var_os("FUNK_FOUNDRY_TEST_PICTURES") {
             let rows = self.frame.pixels().chunks(SIZE.0 as usize * 4).rev();
             let top_down: Vec<u8> = rows.flatten().copied().collect();
             let png = agg_gui::screenshot::encode_png_rgba(&top_down, SIZE.0, SIZE.1).unwrap();

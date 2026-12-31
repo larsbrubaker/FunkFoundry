@@ -598,32 +598,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
-name = "beatwell-core"
-version = "0.1.0"
-dependencies = [
- "agg-gui",
- "rtrb",
- "rump3",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "beatwell-native"
-version = "0.1.0"
-dependencies = [
- "agg-gui",
- "agg-gui-shell",
- "beatwell-core",
- "cpal",
- "dirs 6.0.0",
- "midir",
- "pollster 0.4.0",
- "rfd",
- "serde_json",
-]
-
-[[package]]
 name = "bevy_macro_utils"
 version = "0.18.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1667,6 +1641,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "funk-foundry-core"
+version = "0.1.0"
+dependencies = [
+ "agg-gui",
+ "rtrb",
+ "rump3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "funk-foundry-native"
+version = "0.1.0"
+dependencies = [
+ "agg-gui",
+ "agg-gui-shell",
+ "cpal",
+ "dirs 6.0.0",
+ "funk-foundry-core",
+ "midir",
+ "pollster 0.4.0",
+ "rfd",
+ "serde_json",
 ]
 
 [[package]]

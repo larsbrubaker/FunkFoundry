@@ -1,17 +1,17 @@
-//! # Beatwell for the desktop
+//! # Funk Foundry for the desktop
 //!
 //! Opens the window (agg-gui-shell), listens to the MPD26 ([`ports`]) and plays the sound engine
 //! ([`output`]). The learned pad map and the last knob and fader positions are kept in the user's
-//! configuration folder; songs and recordings are in `Beatwell` in the user's music folder.
+//! configuration folder; songs and recordings are in `Funk Foundry` in the user's music folder.
 //!
-//! `beatwell listen "Song"` (or a WAV file, and a PNG to draw to) reports on how it sounds, and
-//! `beatwell songs` lists the songs; see [`report`].
+//! `funk-foundry listen "Song"` (or a WAV file, and a PNG to draw to) reports on how it sounds, and
+//! `funk-foundry songs` lists the songs; see [`report`].
 //!
-//! - `BEATWELL_MIDI=name` listens to the MIDI inputs whose name contains `name`, not "MPD26".
-//! - `BEATWELL_MUTE=1` runs without sound reaching the speakers.
-//! - `BEATWELL_KEYS=keys` types these keys at the start (tab turns the page, space plays).
-//! - `BEATWELL_FOLDER=folder` keeps songs and recordings there.
-//! - `BEATWELL_SCREENSHOT=out.png` draws 90 frames (or `BEATWELL_FRAMES`), saves the last, prints
+//! - `FUNK_FOUNDRY_MIDI=name` listens to the MIDI inputs whose name contains `name`, not "MPD26".
+//! - `FUNK_FOUNDRY_MUTE=1` runs without sound reaching the speakers.
+//! - `FUNK_FOUNDRY_KEYS=keys` types these keys at the start (tab turns the page, space plays).
+//! - `FUNK_FOUNDRY_FOLDER=folder` keeps songs and recordings there.
+//! - `FUNK_FOUNDRY_SCREENSHOT=out.png` draws 90 frames (or `FUNK_FOUNDRY_FRAMES`), saves the last, prints
 //!   how long painting took and exits.
 
 mod output;
@@ -21,9 +21,9 @@ mod save_as;
 
 use agg_gui::{App, Key, Modifiers, Size};
 use agg_gui_shell::{run, Frame, ShellConfig, ShellControl, ShellError, ShellHost, WgpuGfxCtx};
-use beatwell_core::song::Project;
-use beatwell_core::ui::FeedbackSlot;
-use beatwell_core::{build_app, Hub, Layout, Library, Positions};
+use funk_foundry_core::song::Project;
+use funk_foundry_core::ui::FeedbackSlot;
+use funk_foundry_core::{build_app, Hub, Layout, Library, Positions};
 use output::Output;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -108,11 +108,11 @@ impl Host {
 }
 
 fn library() -> Library {
-    let folder = std::env::var_os("BEATWELL_FOLDER")
+    let folder = std::env::var_os("FUNK_FOUNDRY_FOLDER")
         .map(PathBuf::from)
-        .or_else(|| dirs::audio_dir().map(|music| music.join("Beatwell")))
-        .or_else(|| dirs::home_dir().map(|home| home.join("Beatwell")));
-    Library::new(&folder.unwrap_or_else(|| PathBuf::from("Beatwell")))
+        .or_else(|| dirs::audio_dir().map(|music| music.join("Funk Foundry")))
+        .or_else(|| dirs::home_dir().map(|home| home.join("Funk Foundry")));
+    Library::new(&folder.unwrap_or_else(|| PathBuf::from("Funk Foundry")))
 }
 
 fn main() -> Result<(), ShellError> {
@@ -120,7 +120,7 @@ fn main() -> Result<(), ShellError> {
     if report::run(&library, std::env::args().skip(1).collect()) {
         return Ok(());
     }
-    let folder = dirs::config_dir().map(|folder| folder.join("Beatwell"));
+    let folder = dirs::config_dir().map(|folder| folder.join("Funk Foundry"));
     let read = |name| std::fs::read_to_string(folder.as_ref()?.join(name)).ok();
     let hub = Hub::new(
         read(MAP)
@@ -144,12 +144,12 @@ fn main() -> Result<(), ShellError> {
     hub.lock().open(project);
     let feedback = FeedbackSlot::default();
 
-    let mut config = ShellConfig::new("Beatwell")
+    let mut config = ShellConfig::new("Funk Foundry")
         .with_logical_size(1440.0, 900.0)
         .with_min_logical_size(720.0, 450.0);
     let mut paints = None;
-    if let Ok(path) = std::env::var("BEATWELL_SCREENSHOT") {
-        let frames = std::env::var("BEATWELL_FRAMES")
+    if let Ok(path) = std::env::var("FUNK_FOUNDRY_SCREENSHOT") {
+        let frames = std::env::var("FUNK_FOUNDRY_FRAMES")
             .ok()
             .and_then(|n| n.parse().ok());
         config = config.with_screenshot(path, frames.unwrap_or(90));
@@ -163,7 +163,10 @@ fn main() -> Result<(), ShellError> {
         let mut app = build_app(hub.clone(), feedback.clone(), library.clone(), save_as);
         // Keys go to the widget that has the focus, which it gets in the first layout.
         app.layout(Size::new(1440.0, 900.0));
-        for key in std::env::var("BEATWELL_KEYS").unwrap_or_default().chars() {
+        for key in std::env::var("FUNK_FOUNDRY_KEYS")
+            .unwrap_or_default()
+            .chars()
+        {
             let key = if key == '\t' {
                 Key::Tab
             } else {

@@ -1,8 +1,8 @@
 //! The commands that answer in the terminal instead of opening the window.
 
-use beatwell_core::listen::{self, Heard};
-use beatwell_core::song::Project;
-use beatwell_core::{demo, wav, Library};
+use funk_foundry_core::listen::{self, Heard};
+use funk_foundry_core::song::Project;
+use funk_foundry_core::{demo, wav, Library};
 use std::path::Path;
 
 /// Runs a command, if `words` is one.

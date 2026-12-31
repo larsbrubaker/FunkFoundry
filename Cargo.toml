@@ -1,10 +1,10 @@
-# Beatwell workspace: a drum machine, synth and live display for the Akai MPD26, on agg-gui.
+# Funk Foundry workspace: a drum machine, synth and live display for the Akai MPD26, on agg-gui.
 #
-# - beatwell-core   (rlib) everything testable: MIDI, the pad map, the sound engine, the interface.
-# - beatwell-native (bin)  the desktop shell: window (agg-gui-shell), MIDI ports, audio output.
+# - funk-foundry-core   (rlib) everything testable: MIDI, the pad map, the sound engine, the interface.
+# - funk-foundry-native (bin)  the desktop shell: window (agg-gui-shell), MIDI ports, audio output.
 [workspace]
 resolver = "2"
-members = ["beatwell-core", "beatwell-native"]
+members = ["funk-foundry-core", "funk-foundry-native"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,6 +12,7 @@ edition = "2021"
 rust-version = "1.88"
 authors = ["Lars Brubaker <larsbrubaker@matterhackers.com>"]
 license = "MIT"
+repository = "https://github.com/larsbrubaker/FunkFoundry"
 publish = false
 
 # Inside the rust-apps superproject, its `.cargo/config.toml` swaps in the local agg-gui.

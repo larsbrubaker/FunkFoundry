@@ -136,7 +136,7 @@ pub(crate) struct TestFolder(pub PathBuf);
 #[cfg(test)]
 impl TestFolder {
     pub fn new(name: &str) -> Self {
-        let path = std::env::temp_dir().join(format!("beatwell-{}-{name}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("funk-foundry-{}-{name}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         Self(path)
     }

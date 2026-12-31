@@ -5,11 +5,11 @@
 //! first used CoreMIDI, so [`listen`] has to be called on the main thread, whose run loop is the
 //! window's.
 
-use beatwell_core::Hub;
+use funk_foundry_core::Hub;
 use midir::{Ignore, MidiInput, MidiInputConnection};
 use std::time::Duration;
 
-const CLIENT: &str = "Beatwell";
+const CLIENT: &str = "Funk Foundry";
 
 struct Open {
     id: String,
@@ -17,7 +17,7 @@ struct Open {
 }
 
 pub fn listen(hub: Hub) {
-    let wanted = std::env::var("BEATWELL_MIDI").unwrap_or_else(|_| "MPD26".into());
+    let wanted = std::env::var("FUNK_FOUNDRY_MIDI").unwrap_or_else(|_| "MPD26".into());
     let finder = match MidiInput::new(CLIENT) {
         Ok(finder) => finder,
         Err(error) => {
