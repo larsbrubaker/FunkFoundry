@@ -815,3 +815,22 @@ fn files_dropped_on_a_pad_fill_it_and_the_next() {
         .on_file_data_dropped(1000.0, 850.0, vec![file("a.wav", clank())]);
     assert!(rig.hint().contains("Drop sounds on a pad"));
 }
+
+#[test]
+fn what_was_played_without_rec_can_be_kept() {
+    let mut rig = Rig::new();
+    rig.click(stage::KEEP);
+    assert!(rig.hint().contains("Nothing to keep yet"));
+    rig.click(panel::pad(0));
+    rig.draw();
+    assert!(rig.notes().is_empty());
+    rig.picture("keep");
+    rig.click(stage::KEEP);
+    assert_eq!(rig.places(), [(0.0, 0)]);
+    rig.draw();
+    assert!(rig.hub.lock().playing());
+    // What is recorded is not offered again.
+    rig.key(Key::Enter);
+    rig.click(panel::pad(1));
+    assert!(!rig.hub.lock().can_keep());
+}

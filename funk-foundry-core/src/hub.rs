@@ -1,9 +1,12 @@
 //! Where the threads meet. The MIDI thread and the interface both act on the unit through a
 //! [`Hub`]; its lock is never taken by the audio thread, which only reads the command queue.
 
+mod keep;
 mod launch;
 mod music;
 mod sounds;
+
+use keep::Played;
 
 use crate::layout::{Control, Layout, Learn, PADS, TRANSPORT};
 use crate::library::Library;
@@ -98,6 +101,8 @@ pub struct State {
     /// The clip whose length the take under way decides.
     growing: Option<usize>,
     held: Vec<Held>,
+    /// The last hits that were not recorded.
+    played: VecDeque<Played>,
     /// The time round the loop that is being recorded; each is one step for undo.
     take: Option<u32>,
     layout_changed: bool,
@@ -126,6 +131,9 @@ impl State {
         }
         self.bank = pad / 16;
         let recorded = self.recording && self.record(pad, velocity);
+        if !recorded {
+            self.remember_hit(pad, velocity);
+        }
         self.audition(pad, velocity);
         // After the strike, which tells the engine not to play this very note again.
         if recorded {
@@ -165,6 +173,7 @@ impl State {
         self.pads[pad].pressure = 0;
         self.silence(pad);
         self.end_held(pad);
+        self.remember_release(pad);
     }
 
     /// Ends what [`Self::audition`] began.
@@ -413,6 +422,7 @@ impl Hub {
             song_wanted: None,
             growing: None,
             held: Vec::new(),
+            played: VecDeque::new(),
             take: None,
             layout_changed: false,
             positions_changed: false,

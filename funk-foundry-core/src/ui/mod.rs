@@ -95,6 +95,8 @@ pub enum Target {
     ClosePopup,
     /// Opens the panel for a pad's own sound.
     PadSound,
+    /// Puts what was just played into a clip.
+    Keep,
     LoadSound,
     HearSound,
     KitSound,
@@ -176,6 +178,7 @@ pub struct View {
     unsaved: bool,
     snap: Option<Snap>,
     popup: Option<Popup>,
+    can_keep: bool,
     /// The pad whose sound is being worked on.
     sound_pad: usize,
     click: bool,
@@ -228,6 +231,7 @@ impl View {
             unsaved: state.session.unsaved(),
             snap: state.snap,
             popup: None,
+            can_keep: state.can_keep(),
             sound_pad: 0,
             click: state.click,
             device: state.device.clone(),
@@ -411,6 +415,7 @@ impl Studio {
             .or_else(|| one(stage::TEMPO, Target::Tempo))
             .or_else(|| one(stage::QUANTIZE, Target::Quantize))
             .or_else(|| one(stage::CLICK, Target::Click))
+            .or_else(|| one(stage::KEEP, Target::Keep))
             .or_else(|| one(stage::UNDO, Target::Undo))
             .or_else(|| one(stage::CLEAR, Target::Clear))
             .or_else(|| one(panel::LAUNCH, Target::Launching).filter(|_| !learning))
@@ -639,6 +644,7 @@ impl Studio {
                 state.edit(|s| s.change_section(i, |x| x.mutes[bank] = !x.mutes[bank]));
             }
             // Seen to by `press_desk`, `press_sound` and the tempo panel.
+            Target::Keep => state.keep(),
             Target::PadSound
             | Target::LoadSound
             | Target::HearSound

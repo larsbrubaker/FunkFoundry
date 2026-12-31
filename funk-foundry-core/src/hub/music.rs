@@ -253,6 +253,7 @@ impl State {
     pub fn open(&mut self, project: Project) {
         self.stop();
         self.session = Session::new(project);
+        self.played.clear();
         if let Some(mix) = self.session.project.mix {
             for i in 0..6 {
                 if !self.faders_known[i] {

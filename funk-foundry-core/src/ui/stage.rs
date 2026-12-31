@@ -18,6 +18,7 @@ const ROLL: Area = Area::new(LEFT + 62.0, 590.0, 492.0, 144.0);
 pub const TEMPO: Area = Area::new(1176.0, 434.0, 92.0, 42.0);
 pub const QUANTIZE: Area = Area::new(1276.0, 434.0, 66.0, 42.0);
 pub const CLICK: Area = Area::new(1350.0, 434.0, 66.0, 42.0);
+pub const KEEP: Area = Area::new(1130.0, 562.0, 154.0, 22.0);
 pub const UNDO: Area = Area::new(1290.0, 562.0, 58.0, 22.0);
 pub const CLEAR: Area = Area::new(1354.0, 562.0, 54.0, 22.0);
 
@@ -197,16 +198,18 @@ fn draw_loop(pen: &mut Pen, view: &View, hover: Option<Target>) {
     };
     pen.text(&hint, LOOP.x + 150.0, 578.0, 11.0, DIM, Align::Left);
     for (area, name, target) in [
+        (KEEP, "KEEP WHAT I PLAYED", Target::Keep),
         (UNDO, "UNDO", Target::Undo),
         (CLEAR, "CLEAR", Target::Clear),
     ] {
-        pen.button(area, false, hover == Some(target), ACCENT);
+        let on = target == Target::Keep && view.can_keep;
+        pen.button(area, on, hover == Some(target), ACCENT);
         pen.text(
             name,
             area.center().0,
             area.y + 15.0,
             10.0,
-            INK,
+            if on { header::DARK } else { INK },
             Align::Center,
         );
     }
